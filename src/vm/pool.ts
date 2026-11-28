@@ -173,9 +173,11 @@ export class VmPool {
     }
     let lease: { expires_at?: number } = {};
     try { lease = JSON.parse(r.stdout); } catch { /* keep defaults */ }
-    this.setRow(id, { status: 'ready', expires_at: lease.expires_at ? lease.expires_at * 1000 : now + this.ctx.cfg.vm.agent.ttlMinutes * 60_000 });
+    // Stays 'provisioning' (not adoptable, not reaped by this instance) until the credentials are in place.
+    this.setRow(id, { expires_at: lease.expires_at ? lease.expires_at * 1000 : now + this.ctx.cfg.vm.agent.ttlMinutes * 60_000 });
     try {
       await this.installCredentials(id);
+      this.setRow(id, { status: 'ready' });
     } catch (e) {
       await this.destroy(id, 'credential setup failed');
       if (e instanceof VmCredentialError) throw e;
@@ -448,7 +450,8 @@ export class VmPool {
     if (r.code !== 0) return; // asleep or unreachable: nothing to learn (provisioning will wake it when needed)
     let paused = false;
     try { paused = !!JSON.parse(r.stdout).paused; } catch { return; }
-    if (paused && !this.hostPaused && !this.holdReason) {
+    // A new pause is a new outage unless an earlier one is still being held (its notice already went out).
+    if (paused && !this.hostPaused && (!this.holdReason || this.ctx.clock.now() >= this.holdUntil)) {
       this.holdReason = 'gaming pause (devvm pause)';
       this.ctx.events.emit('vm.unavailable', 'gaming pause is on (devvm pause): agent work stays queued until `devvm resume`', { level: 'warn' });
       this.ctx.events.audit('supervisor', 'vm.unavailable', { detail: { reason: 'gaming pause' } });
@@ -459,7 +462,7 @@ export class VmPool {
   }
 
   private async renewIfDue(l: LeaseRow, now: number): Promise<void> {
-    if (this.hostPaused) return; // during a gaming pause leases are not extended: idle VMs expire and free the PC
+    if (this.hostPaused && !this.busy(l.id)) return; // during a gaming pause idle leases expire and free the PC; busy ones are kept
     if (!l.expires_at || l.expires_at - now > this.ctx.cfg.vm.agent.renewBeforeMin * 60_000) return;
     const r = await this.call(['renew', l.id, '--ttl-minutes', String(this.ctx.cfg.vm.agent.ttlMinutes)], { timeoutMs: 120_000 });
     if (r.code === 0) {

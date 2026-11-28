@@ -377,3 +377,44 @@ test('review#66 3: the egress proxy refuses request bodies on GET/HEAD (no smugg
     assert.equal(hits, 0, 'nothing reached the upstream');
   } finally { await proxy.stop(); upstream.close(); }
 });
+
+test('review#66 r2: a failed implementer run keeps its partial edits in the VM for the resume; unready warm VMs are never adopted; busy leases renew during a pause', async () => {
+  const fake = installFake();
+  const state = { calls: {}, log: [] };
+  const demo = demoBehaviour(state);
+  const seen: string[] = [];
+  let failedOnce = false;
+  const h = makeHarness(async (req, c) => {
+    if (req.meta.taskKind === 'implement' && req.meta.workItemKey === 'W-001') {
+      if (!failedOnce) { failedOnce = true; writeFileSync(join(req.cwd, 'partial.txt'), 'half done'); return { failure: { cls: 'timeout', message: 'timed out' } } as never; }
+      seen.push(`${c.resumed ? 'resumed' : 'new'} partial=${existsSync(join(req.cwd, 'partial.txt'))}`);
+    }
+    return demo(req, c);
+  }, (cfg) => { cfg.security.agentBackend = 'devvm'; cfg.vm.command = fake.bin; cfg.vm.egressProxy = 'http://192.0.2.1:3128'; cfg.vm.warmPool = 0; });
+  mkdirSync(h.ctx.paths.secrets, { recursive: true, mode: 0o700 });
+  writeFileSync(join(h.ctx.paths.secrets, 'claude-oauth-token'), OAUTH + '\n', { mode: 0o600 });
+  writeFileSync(join(h.ctx.paths.secrets, 'codex-auth.json'), JSON.stringify({ tokens: { access_token: 'a' } }), { mode: 0o600 });
+  h.claude.followWrap = true; h.codex.followWrap = true;
+  try {
+    await h.sup.start();
+    const p0 = newDemoProject(h, DEMO_GOAL);
+    const p = await drive(h, done, p0.id, { maxTicks: 900, stepMs: 10_000 });
+    await h.sup.stop(10);
+    assert.equal(p.status, 'completed', p.status_reason ?? '');
+    assert.ok(seen.length && seen[0]!.endsWith('partial=true'), `partial edits kept for the next attempt: ${JSON.stringify(seen)}`);
+    // A warm row that is still being provisioned (credentials not installed) is never adopted.
+    const pool = h.sup.vmPool;
+    h.ctx.db.run("INSERT INTO vm_leases(id, purpose, status, cpus, ram_mib, disk_gib, generation, created_at, updated_at) VALUES (?, 'warm', 'provisioning', 4, 8192, 32, 1, 0, 0)", 'e'.repeat(32));
+    const l = await pool.leaseFor(task({ id: 'task_w', work_item_id: 'wi_9' }));
+    assert.notEqual(l.id, 'e'.repeat(32));
+    assert.ok(existsSync(join(fake.home, 'fake', 'leases', l.id, 'root', 'home', 'dev', '.orch', 'credentials.env')), 'a lease is ready only with its credentials');
+    // During a gaming pause a lease in use keeps being renewed; idle ones are left to expire.
+    const sec = () => Math.floor(h.clock.now() / 1000);
+    fake.setMode({ now: sec() });
+    h.ctx.db.run('UPDATE vm_leases SET expires_at=? WHERE id=?', h.clock.now() + 10 * 60_000, l.id);
+    fake.setMode({ mode: 'paused', now: sec() });
+    await pool.reconcile({ runnableWork: true });
+    assert.ok(h.ctx.db.get<{ expires_at: number }>('SELECT expires_at FROM vm_leases WHERE id=?', l.id)!.expires_at > h.clock.now() + 60 * 60_000, 'busy lease renewed while paused');
+    pool.release(l.id);
+  } finally { h.cleanup(); }
+});

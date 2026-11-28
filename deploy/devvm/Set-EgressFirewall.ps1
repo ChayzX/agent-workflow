@@ -29,7 +29,8 @@ function ConvertTo-Number([string] $Address) {
     [uint64]$b[0] * 16777216 + [uint64]$b[1] * 65536 + [uint64]$b[2] * 256 + [uint64]$b[3]
 }
 function ConvertTo-Address([uint64] $Number) {
-    '{0}.{1}.{2}.{3}' -f [math]::Floor($Number / 16777216) % 256, [math]::Floor($Number / 65536) % 256, [math]::Floor($Number / 256) % 256, $Number % 256
+    # Every operand parenthesised: in PowerShell ',' and -f bind tighter than %.
+    '{0}.{1}.{2}.{3}' -f ([math]::Floor($Number / 16777216) % 256), ([math]::Floor($Number / 65536) % 256), ([math]::Floor($Number / 256) % 256), ($Number % 256)
 }
 # All IPv4 space except loopback (127/8, needed for the host's SSH port forward) and the controller itself.
 $controller = ConvertTo-Number $ControllerAddress
