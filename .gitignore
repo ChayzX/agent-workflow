@@ -8,3 +8,4 @@ dist/
 /tmp/
 .env
 *.log
+__pycache__/
