@@ -191,6 +191,21 @@ const MIGRATIONS: string[] = [
   CREATE INDEX vm_leases_item ON vm_leases(work_item_id, status);
   CREATE INDEX vm_leases_status ON vm_leases(status, purpose);
   `,
+  // v3 — operator notifications and escalation (waits, timers, quotas)
+  `
+  CREATE TABLE waits (
+    id TEXT PRIMARY KEY, kind TEXT NOT NULL, ref TEXT NOT NULL, project_id TEXT, blocking INTEGER NOT NULL, call_eligible INTEGER NOT NULL,
+    title TEXT NOT NULL, opened_at INTEGER NOT NULL, resolved_at INTEGER, resolved_how TEXT, acked_at INTEGER, acked_by TEXT,
+    message_at INTEGER, message_status TEXT, call_at INTEGER, call_status TEXT, UNIQUE(kind, ref)
+  );
+  CREATE INDEX waits_open ON waits(resolved_at, acked_at);
+  CREATE TABLE notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, channel TEXT NOT NULL, wait_ids TEXT NOT NULL, status TEXT NOT NULL,
+    detail TEXT, billed_seconds INTEGER NOT NULL DEFAULT 0, day TEXT NOT NULL, month TEXT NOT NULL
+  );
+  CREATE INDEX notifications_day ON notifications(channel, day);
+  CREATE INDEX notifications_month ON notifications(channel, month);
+  `,
 ];
 
 export class Db {

@@ -82,3 +82,8 @@ Stated plainly so nothing is over-claimed. See `docs/acceptance-matrix.md` for w
 - **Only Debian packages are cached** by the egress proxy; npm and pip traffic is HTTPS and passes through uncached.
 - **Agents in a VM run as the guest's `dev` user**, which has sudo inside its own throwaway VM. Isolation between
   implementer and reviewer comes from separate VMs, and egress control lives outside the guest.
+
+## Notifications (0.1.2)
+- **No delivery channel yet.** Escalation (waits, timers, quiet hours, quotas, `ack`) is implemented and tested with a
+  fake notifier. agentring's interface is not known, so nothing reaches the phone until that channel is added.
+- **At-most-once delivery.** A notification in flight when the supervisor dies is counted as sent and not repeated.

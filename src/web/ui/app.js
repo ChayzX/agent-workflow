@@ -126,7 +126,7 @@ function providerTable(ps) {
     { label: 'Running', get: (p) => `${p.running} / ${p.maxConcurrent}` },
     { label: 'Runs ok/failed', get: (p) => `${p.successes} / ${p.failures}` },
     { label: 'Tokens in/out (reported)', get: (p) => (p.usage && p.usage.sessions ? `${p.usage.input_tokens ?? '?'} / ${p.usage.output_tokens ?? '?'}` : '—') },
-  ]);
+  ], ps);
 }
 
 async function renderProviders() {
@@ -154,7 +154,7 @@ async function renderApprovals() {
     { label: 'Decide', get: (a) => a.status !== 'pending' ? (a.decided_by || '') : el('span', { class: 'actions' },
       el('button', { type: 'button', onclick: () => decide(a, true) }, 'Approve'),
       el('button', { type: 'button', class: 'ghost', onclick: () => decide(a, false) }, 'Deny')) },
-  ], 'No approvals requested.'));
+  ], rows, 'No approvals requested.'));
 }
 
 async function decide(a, approve) {
@@ -162,6 +162,33 @@ async function decide(a, approve) {
   await api(`/api/approvals/${a.id}/${approve ? 'approve' : 'deny'}`, { method: 'POST' });
   announce('Decision recorded');
   renderApprovals();
+}
+
+async function renderWaiting() {
+  const n = await api('/api/notifications');
+  const u = n.usage;
+  const open = n.waits.filter((w) => !w.resolved_at);
+  view.replaceChildren(el('h2', {}, 'Waiting on you'),
+    el('div', { class: 'panel' }, el('p', {}, `Channel: ${n.backend}. Messages today ${u.messagesToday}/${u.messagesPerDay}. Call-minutes this month ${u.callMinutesThisMonth}/${u.callMinutesPerMonth} (${u.callMinutesLeft} left)`),
+      u.callsPaused ? el('p', { class: 's-warn' }, 'Calls are paused: the monthly call-minute reserve is reached; waits get a message instead.') : null),
+    table('Open waits (an ack stops escalation for that wait only)', [
+      { label: 'Since', get: (w) => fmtTime(w.opened_at) },
+      { label: 'What', get: (w) => w.title, wrap: true },
+      { label: 'Message', get: (w) => w.message_status || 'pending' },
+      { label: 'Call', get: (w) => (w.call_eligible ? (w.call_status || 'pending') : 'never (not blocking)') },
+      { label: 'Ack', get: (w) => (w.acked_at ? `acked by ${w.acked_by}` : el('button', { type: 'button', onclick: () => ackWait(w) }, 'Acknowledge')) },
+    ], open, 'Nothing is waiting on you.'),
+    table('Notifications sent (most recent first)', [
+      { label: 'Time', get: (x) => fmtTime(x.ts) }, { label: 'Channel', get: (x) => x.channel }, { label: 'Status', get: (x) => badge(x.status) },
+      { label: 'Billed', get: (x) => (x.channel === 'call' ? `${x.billed_seconds}s` : '') }, { label: 'Detail', get: (x) => x.detail || '', wrap: true },
+    ], n.notifications, 'No notifications yet.'));
+}
+
+async function ackWait(w) {
+  if (!(await confirmAction('Acknowledge this wait?', `${w.title}\n\nThis stops its message/call escalation. It does not approve, unblock or change anything.`, 'Acknowledge'))) return;
+  await api(`/api/waits/${w.id}/ack`, { method: 'POST' });
+  announce('Acknowledged');
+  renderWaiting();
 }
 
 async function renderEvents() {
@@ -174,7 +201,7 @@ const eventsTable = (ev) => table('Execution events (most recent first)', [
   { label: 'Level', get: (e) => badge(e.level === 'error' ? 'error' : e.level === 'warn' ? 'pending' : 'active') },
   { label: 'Type', get: (e) => el('code', {}, e.type) },
   { label: 'Message', get: (e) => e.message, wrap: true },
-]);
+], ev);
 
 function renderNew() {
   const form = el('form', { class: 'panel', onsubmit: async (e) => {
@@ -236,57 +263,57 @@ async function renderProject(id) {
       { label: 'Mandatory', get: (r) => (r.mandatory ? 'yes' : 'no') }, { label: 'Status', get: (r) => badge(r.status) },
       { label: 'Evidence', get: (r) => r.evidence.map((e) => Object.entries(e).map(([k, v]) => `${k}: ${v}`).join(', ')).join('\n') || (r.blocker ? `BLOCKER: ${r.blocker}` : '—'), wrap: true },
       { label: 'Issue', get: (r) => ghLink('requirement', r.key) },
-    ]),
+    ], d.requirements),
     'Work items': () => table('Work items', [
       { label: 'Key', get: (w) => w.key }, { label: 'Title', get: (w) => w.title, wrap: true }, { label: 'Role', get: (w) => w.role },
       { label: 'Status', get: (w) => badge(w.status) }, { label: 'Depends on', get: (w) => w.depends_on.join(', ') || '—' },
       { label: 'Implementer', get: (w) => `${agentName[w.implementer_agent_id] || '—'}${w.implementer_provider ? ` @ ${w.implementer_provider}` : ''}` },
       { label: 'Commit (head/reviewed/merged)', get: (w) => [w.head_commit, w.reviewed_commit, w.merged_commit].map((x) => (x ? x.slice(0, 8) : '·')).join(' / ') },
       { label: 'Note', get: (w) => w.status_reason || '', wrap: true }, { label: 'Issue / PR', get: (w) => el('span', {}, ghLink('work-item', w.key), ' ', ghLink('pr', w.key)) },
-    ]),
+    ], d.workItems),
     'Agents & tasks': () => el('div', {}, table('Team', [
       { label: 'Agent', get: (a) => a.name }, { label: 'Role', get: (a) => a.role }, { label: 'Status', get: (a) => badge(a.status) },
       { label: 'Responsibility', get: (a) => a.responsibility, wrap: true }, { label: 'Activations', get: (a) => a.activations }, { label: 'Last provider', get: (a) => a.last_provider || '—' },
-    ]), table('Tasks (most recent first)', [
+    ], d.agents), table('Tasks (most recent first)', [
       { label: 'Updated', get: (t) => fmtTime(t.updated_at) }, { label: 'Kind', get: (t) => t.kind }, { label: 'Work item', get: (t) => wiKey[t.work_item_id] || '—' },
       { label: 'Agent', get: (t) => agentName[t.agent_id] || t.role }, { label: 'Provider', get: (t) => t.provider || '—' }, { label: 'Status', get: (t) => badge(t.status) },
       { label: 'Attempts', get: (t) => t.attempts }, { label: 'Session', get: (t) => (t.session_id ? el('code', {}, t.session_id.slice(0, 13)) : '—') },
       { label: 'Last error', get: (t) => (t.error_class ? `${t.error_class}: ${(t.error_message || '').slice(0, 200)}` : ''), wrap: true },
-    ])),
+    ], d.tasks)),
     'Communications': () => table('Agent messages', [
       { label: 'Time', get: (m) => fmtTime(m.created_at) }, { label: 'From', get: (m) => agentName[m.sender_agent_id] || m.sender_agent_id },
       { label: 'To', get: (m) => agentName[m.recipient_agent_id] || m.recipient_role || '—' }, { label: 'Type', get: (m) => m.type },
       { label: 'Blocking', get: (m) => (m.blocking ? 'yes' : 'no') }, { label: 'State', get: (m) => badge(m.state) }, { label: 'Message', get: (m) => m.body, wrap: true },
-    ], 'No inter-agent messages yet.'),
+    ], d.messages, 'No inter-agent messages yet.'),
     'Decisions': () => el('div', {}, d.decisions.length ? d.decisions.map((x) => el('div', { class: 'panel' },
       el('h3', {}, `${x.key}: ${x.title} `, badge(x.status)), el('p', {}, x.problem), x.outcome ? el('p', {}, el('strong', {}, 'Outcome: '), x.outcome) : null,
       x.rationale ? el('p', { class: 'muted' }, x.rationale) : null,
       table('Positions', [{ label: 'Round', get: (q) => q.round }, { label: 'Phase', get: (q) => q.phase }, { label: 'Agent', get: (q) => agentName[q.agent_id] || q.agent_id },
-        { label: 'Provider', get: (q) => q.provider }, { label: 'Stance', get: (q) => q.stance }, { label: 'Summary', get: (q) => q.summary, wrap: true }], 'No positions yet.'))) : el('p', { class: 'muted panel' }, 'No material decisions required debate.')),
+        { label: 'Provider', get: (q) => q.provider }, { label: 'Stance', get: (q) => q.stance }, { label: 'Summary', get: (q) => q.summary, wrap: true }], x.positions, 'No positions yet.'))) : el('p', { class: 'muted panel' }, 'No material decisions required debate.')),
     'Reviews & defects': () => table('Review findings', [
       { label: 'Severity', get: (f) => badge(f.severity) }, { label: 'Work item', get: (f) => wiKey[f.work_item_id] || '—' }, { label: 'Title', get: (f) => f.title, wrap: true },
       { label: 'Reviewer', get: (f) => `${agentName[f.reviewer_agent_id] || '—'} @ ${f.reviewer_provider || '?'}` }, { label: 'Status', get: (f) => badge(f.status) },
       { label: 'Evidence', get: (f) => f.evidence, wrap: true }, { label: 'Resolution evidence', get: (f) => f.resolution_evidence || '', wrap: true },
-    ], 'No findings recorded.'),
+    ], d.findings, 'No findings recorded.'),
     'Quality gates': () => el('div', {}, table('Gate runs (actual command exit codes)', [
       { label: 'Time', get: (g) => fmtTime(g.started_at) }, { label: 'Scope', get: (g) => g.scope }, { label: 'Work item', get: (g) => wiKey[g.work_item_id] || '—' },
       { label: 'Commit', get: (g) => el('code', {}, g.commit_sha.slice(0, 8)) }, { label: 'Gate', get: (g) => g.name }, { label: 'Command', get: (g) => el('code', {}, g.command) },
       { label: 'Result', get: (g) => badge(g.status) }, { label: 'Exit', get: (g) => g.exit_code }, { label: 'Duration', get: (g) => `${Math.round((g.duration_ms || 0) / 100) / 10}s` },
-    ]), table('Audits', [{ label: 'Kind', get: (a) => a.kind }, { label: 'Round', get: (a) => a.round }, { label: 'Commit', get: (a) => (a.commit_sha || '').slice(0, 8) }, { label: 'Status', get: (a) => badge(a.status) }, { label: 'Result', get: (a) => a.result, wrap: true }])),
+    ], d.gates), table('Audits', [{ label: 'Kind', get: (a) => a.kind }, { label: 'Round', get: (a) => a.round }, { label: 'Commit', get: (a) => (a.commit_sha || '').slice(0, 8) }, { label: 'Status', get: (a) => badge(a.status) }, { label: 'Result', get: (a) => a.result, wrap: true }], d.audits)),
     'Releases': () => table('Releases', [
       { label: 'Version', get: (r) => r.version }, { label: 'Commit', get: (r) => el('code', {}, r.commit_sha.slice(0, 10)) }, { label: 'Status', get: (r) => badge(r.status) },
       { label: 'SHA-256', get: (r) => el('code', {}, r.sha256 || '—') },
       { label: 'Download', get: (r) => (['verified', 'published'].includes(r.status) ? el('a', { href: `/api/releases/${r.id}/download`, download: '' }, 'ZIP') : '—') },
       { label: 'GitHub', get: (r) => (r.github_release_url ? el('a', { href: r.github_release_url, rel: 'noopener noreferrer', target: '_blank' }, 'release') : '—') },
-    ], 'No release yet. Releases are produced only after a passing independent completion audit.'),
+    ], d.releases, 'No release yet. Releases are produced only after a passing independent completion audit.'),
     'Usage': () => el('div', {}, table('Provider-reported usage', [
       { label: 'Provider', get: (u) => u.provider }, { label: 'Model', get: (u) => u.model || 'default' }, { label: 'Runs', get: (u) => u.runs },
       { label: 'Input tokens', get: (u) => u.input_tokens ?? 'not reported' }, { label: 'Cached', get: (u) => u.cached_tokens ?? '—' }, { label: 'Output tokens', get: (u) => u.output_tokens ?? 'not reported' },
       { label: 'Cost (provider estimate)', get: (u) => (u.reported_cost_usd == null ? 'not reported' : `$${Number(u.reported_cost_usd).toFixed(4)}`) },
-    ]), table('Context efficiency (prompt size per invocation)', [
+    ], d.usage), table('Context efficiency (prompt size per invocation)', [
       { label: 'Task kind', get: (x) => x.kind }, { label: 'Session mode', get: (x) => x.mode }, { label: 'Runs', get: (x) => x.runs },
       { label: 'Avg prompt chars', get: (x) => x.avg_prompt_chars }, { label: 'Max prompt chars', get: (x) => x.max_prompt_chars },
-    ])),
+    ], d.contextEfficiency)),
     'Activity': () => eventsTable(ev),
   };
   view.replaceChildren(head, tabs, el('div', { id: 'tabpanel', role: 'tabpanel', 'aria-labelledby': `tab-${currentTab}` }, panels[currentTab]()));
@@ -308,6 +335,7 @@ async function route(force = false) {
     if (h.startsWith('#/project/')) await renderProject(h.slice('#/project/'.length));
     else if (h === '#/providers') await renderProviders();
     else if (h === '#/approvals') await renderApprovals();
+    else if (h === '#/waiting') await renderWaiting();
     else if (h === '#/events') await renderEvents();
     else if (h === '#/new') { if (changed || force) renderNew(); }
     else await renderOverview();

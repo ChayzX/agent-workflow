@@ -17,6 +17,7 @@ import { Dashboard, hashToken, coverage, providers as providerRows } from '../we
 import { findBwrap } from '../security/sandbox.js';
 import { checkDevVmExecutable, devvm, devvmSupportsStatusFile } from '../vm/devvm.js';
 import { EgressProxy } from '../vm/egress-proxy.js';
+import { Escalation, NullNotifier } from '../notify/escalation.js';
 import { exportRelease } from '../engine/release.js';
 import { collectDir, writeZip, extractZip } from '../util/zip.js';
 import { sha256 } from '../core/ids.js';
@@ -95,6 +96,7 @@ Service
   dashboard-token                                  Rotate the dashboard access token
   backup [--out FILE]   restore FILE   upgrade   uninstall [--purge --yes]
   self-package [--out DIR]                         Build this orchestrator's own verified release ZIP
+  ack WAIT_ID                                      Acknowledge a wait: stops its message/call escalation only
   egress-proxy                                     Run the agent-VM allowlist egress proxy (systemd: orchestrator-egress)
   version
 `;
@@ -172,6 +174,12 @@ async function main(): Promise<number> {
           const rel = ctx.db.get<{ version: string; status: string; zip_path: string }>('SELECT * FROM releases WHERE project_id=? ORDER BY created_at DESC LIMIT 1', id);
           if (rel) out(`  Release ${rel.version}: ${rel.status} ${rel.zip_path ?? ''}`);
         }
+        const esc = new Escalation(ctx, new NullNotifier());
+        const waits = esc.openWaits();
+        const u = esc.usage();
+        out(`\nWaiting on you: ${waits.length ? '' : 'nothing'}`);
+        for (const w of waits) out(`  · ${w.id}  ${w.title.slice(0, 110)}  [message ${w.message_status ?? 'pending'}${w.call_eligible ? `, call ${w.call_status ?? 'pending'}` : ''}${w.acked_at ? ', acked' : ''}]`);
+        out(`Notifications (${cfg.notify.backend}): messages today ${u.messagesToday}/${u.messagesPerDay}; call-minutes this month ${u.callMinutesThisMonth}/${u.callMinutesPerMonth} (${u.callMinutesLeft} left${u.callsPaused ? ', CALLS PAUSED below the reserve' : ''})`);
         out('\nProviders: ' + ctx.capacity.all().map((s) => `${s.provider}=${s.status}${s.reset_at ? `(reset ${ago(s.reset_at)})` : ''}`).join('  '));
         if ((cfg.security.agentBackend ?? 'local') === 'devvm') {
           const leases = ctx.db.all<{ id: string; purpose: string; work_item_id: string | null; expires_at: number | null }>("SELECT id, purpose, work_item_id, expires_at FROM vm_leases WHERE status='ready' ORDER BY created_at");
@@ -183,6 +191,12 @@ async function main(): Promise<number> {
           const waiting = ev && (ev.type === 'gates.backend_unavailable' || ev.type === 'security.vm_backend_unavailable');
           out(`Gate backend: devvm (${cfg.vm.command})${waiting ? ` — WAITING since ${ago(ev!.ts)}: ${ev!.message}` : ''}`);
         }
+        return 0;
+      }
+      case 'ack': {
+        if (!c1 || !/^wait_[A-Za-z0-9_]+$/.test(c1)) throw new Error('usage: orchestrator ack WAIT_ID   (ids are shown by `orchestrator status` and in each message)');
+        issueCommand(ctx, 'ack', null, { id: c1 }, 'cli');
+        out(`ack of ${c1} queued${daemonPid(cfg) ? '' : ' (applies when the supervisor starts)'}: escalation for that wait stops; the underlying item is unchanged`);
         return 0;
       }
       case 'pause': case 'resume': case 'stop': {

@@ -17,6 +17,7 @@ import type { RouteDecision } from './router.js';
 import { schemaFor } from './schemas.js';
 import { Workflow } from './workflow.js';
 import { gateBackendSelfCheck } from './gate-backend.js';
+import { Escalation, FakeNotifier, NullNotifier, type Notifier } from '../notify/escalation.js';
 import { checkDevVmExecutable } from '../vm/devvm.js';
 import { credentialFiles, VmCredentialError, VmPool, VmSecretError, VmWaitError, VM_EXIT_LOST, type LeaseRow } from '../vm/pool.js';
 
@@ -24,12 +25,14 @@ const RUNNABLE_PROJECT = ['planning', 'debating', 'active', 'auditing', 'releasi
 /** Lock contents held by live Supervisor instances in this process (a same-pid lock not in here is stale). */
 const LIVE_LOCKS = new Set<string>();
 
-export interface SupervisorOptions { onIdle?: () => void; lock?: boolean }
+export interface SupervisorOptions { onIdle?: () => void; lock?: boolean; notifier?: Notifier }
 
 export class Supervisor {
   readonly instanceId = `sup_${hostname()}_${process.pid}_${randomToken(4)}`;
   readonly workflow: Workflow;
   readonly vmPool: VmPool;
+  readonly escalation: Escalation;
+  private notifyRun: Promise<void> | null = null;
   /** Lease used by each running task (agent backend "devvm"). */
   private taskLeases = new Map<string, string>();
   private vmReconcile: Promise<void> | null = null;
@@ -46,6 +49,7 @@ export class Supervisor {
   constructor(private ctx: Ctx, private opts: SupervisorOptions = {}) {
     this.workflow = new Workflow(ctx, () => this.wake());
     this.vmPool = new VmPool(ctx);
+    this.escalation = new Escalation(ctx, opts.notifier ?? (ctx.cfg.notify.backend === 'fake' ? new FakeNotifier() : new NullNotifier()));
     this.lockPath = join(ctx.paths.home, 'supervisor.lock');
   }
 
@@ -187,6 +191,7 @@ export class Supervisor {
     await this.sandboxSelfCheck();
     await gateBackendSelfCheck(this.ctx);
     await this.recover();
+    this.escalation.recover();
     const reaped = await this.vmPool.recover().catch(() => 0);
     if (reaped) this.ctx.events.emit('vm.reaped', `destroyed ${reaped} VM lease(s) left provisioning by a previous instance`, { level: 'warn' });
     this.ctx.events.audit('supervisor', 'supervisor.start', { detail: { instance: this.instanceId } });
@@ -254,6 +259,7 @@ export class Supervisor {
     this.dispatch();
     this.reconcileVms(now);
     this.updateWaitReasons();
+    if (!this.notifyRun) this.notifyRun = this.escalation.tick().finally(() => { this.notifyRun = null; });
     if (!this.running.size && !this.workflow.jobCount() && !this.ctx.queue.dispatchable(1).length) this.opts.onIdle?.();
   }
 
@@ -400,6 +406,9 @@ export class Supervisor {
             break;
           case 'unblock_item':
             if (p) result = this.workflow.unblock(p, String(args.key), String(args.note ?? ''), c.issued_by);
+            break;
+          case 'ack':
+            result = this.escalation.ack(String(args.id), c.issued_by);
             break;
           case 'provider_reset':
             this.ctx.capacity.reset(args.provider, `operator reset by ${c.issued_by}`);
@@ -656,10 +665,11 @@ export class Supervisor {
 
   /** Wait until all in-flight agent runs and deterministic jobs have finished (tests / drain). */
   async settle(): Promise<void> {
-    for (let i = 0; i < 100 && (this.running.size || this.workflow.jobCount() || this.vmReconcile); i++) {
+    for (let i = 0; i < 100 && (this.running.size || this.workflow.jobCount() || this.vmReconcile || this.notifyRun); i++) {
       await Promise.allSettled([...this.running.values()].map((r) => r.promise));
       await this.workflow.drainJobs();
       await this.vmReconcile;
+      await this.notifyRun;
     }
   }
 }

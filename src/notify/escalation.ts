@@ -1,0 +1,250 @@
+// Operator notifications and escalation. Anything that waits on the operator is a "wait". A wait gets at most one
+// phone message (after notify.messageAfterMin) and, if it is blocking, at most one short call (after
+// notify.callAfterMin), unless it is answered first: the approval is decided, the item/project is unblocked or
+// cancelled, the backend recovers, or the operator acknowledges it (`orchestrator ack <id>` or the dashboard).
+// Quiet hours hold messages until they end and calls until notify.callNotBefore. Message and call-minute quotas are
+// tracked durably per calendar day / month (in notify.timezone). Timers and usage live in SQLite: a restart neither
+// loses nor duplicates them. The delivery channel is a Notifier (agentring once its interface is known; a fake in tests).
+import type { Ctx } from '../engine/ctx.js';
+
+export interface Notifier {
+  readonly name: string;
+  sendMessage(text: string): Promise<{ ok: boolean; error?: string }>;
+  /** Place a short call. Returns the billed duration in seconds when the channel reports it. */
+  placeCall(text: string, maxSeconds: number): Promise<{ ok: boolean; seconds?: number; error?: string }>;
+}
+
+/** Channel used until agentring is configured: nothing is delivered, everything is recorded as not sent. */
+export class NullNotifier implements Notifier {
+  readonly name = 'none';
+  async sendMessage(): Promise<{ ok: boolean; error?: string }> { return { ok: false, error: 'no notification channel configured (notify.backend)' }; }
+  async placeCall(): Promise<{ ok: boolean; error?: string }> { return { ok: false, error: 'no notification channel configured (notify.backend)' }; }
+}
+
+/** Test double that records what would have reached the phone. */
+export class FakeNotifier implements Notifier {
+  readonly name = 'fake';
+  messages: string[] = [];
+  calls: Array<{ text: string; maxSeconds: number }> = [];
+  fail = false;
+  callSeconds = 20;
+  async sendMessage(text: string) { if (this.fail) return { ok: false, error: 'fake failure' }; this.messages.push(text); return { ok: true }; }
+  async placeCall(text: string, maxSeconds: number) { if (this.fail) return { ok: false, error: 'fake failure' }; this.calls.push({ text, maxSeconds }); return { ok: true, seconds: Math.min(this.callSeconds, maxSeconds) }; }
+}
+
+export type WaitKind = 'approval' | 'item_blocked' | 'project_blocked' | 'project_done' | 'backend';
+export interface WaitRow {
+  id: string; kind: WaitKind; ref: string; project_id: string | null; blocking: number; call_eligible: number; title: string;
+  opened_at: number; resolved_at: number | null; resolved_how: string | null; acked_at: number | null; acked_by: string | null;
+  message_at: number | null; message_status: string | null; call_at: number | null; call_status: string | null;
+}
+
+interface LocalTime { y: number; mo: number; d: number; h: number; mi: number; day: string; month: string }
+
+export class Escalation {
+  private busy: Promise<void> | null = null;
+  constructor(private ctx: Ctx, private notifier: Notifier) {}
+
+  private get cfg() { return this.ctx.cfg.notify; }
+
+  // ------------------------------------------------------------ time
+  local(ts: number): LocalTime {
+    const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: this.cfg.timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+      .formatToParts(new Date(ts)).filter((p) => p.type !== 'literal').map((p) => [p.type, p.value]));
+    const t = { y: Number(parts.year), mo: Number(parts.month), d: Number(parts.day), h: Number(parts.hour), mi: Number(parts.minute) };
+    return { ...t, day: `${parts.year}-${parts.month}-${parts.day}`, month: `${parts.year}-${parts.month}` };
+  }
+  private static hm(s: string): number { const [h, m] = s.split(':').map(Number); return h! * 60 + m!; }
+  /** Inside quiet hours (which may wrap midnight)? */
+  quiet(ts: number): boolean {
+    const l = this.local(ts); const now = l.h * 60 + l.mi;
+    const a = Escalation.hm(this.cfg.quietStart), b = Escalation.hm(this.cfg.quietEnd);
+    return a === b ? false : a < b ? now >= a && now < b : now >= a || now < b;
+  }
+  /** Calls wait for quiet hours to end and then until notify.callNotBefore (e.g. 07:15). */
+  callWindowClosed(ts: number): boolean {
+    if (this.quiet(ts)) return true;
+    const l = this.local(ts); const now = l.h * 60 + l.mi;
+    const end = Escalation.hm(this.cfg.quietEnd), from = Escalation.hm(this.cfg.callNotBefore);
+    return end <= from ? now >= end && now < from : false;
+  }
+
+  // ------------------------------------------------------------ quota
+  usage(now = this.ctx.clock.now()): { messagesToday: number; messagesPerDay: number; callMinutesThisMonth: number; callMinutesPerMonth: number; callMinutesLeft: number; callsPaused: boolean } {
+    const l = this.local(now);
+    const msgs = this.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM notifications WHERE channel='message' AND status IN ('sent','unknown') AND day=?", l.day)!.n;
+    const secs = this.ctx.db.get<{ s: number | null }>("SELECT SUM(billed_seconds) AS s FROM notifications WHERE channel='call' AND status IN ('sent','unknown') AND month=?", l.month)!.s ?? 0;
+    const used = secs / 60;
+    const left = Math.max(0, this.cfg.callMinutesPerMonth - used);
+    return { messagesToday: msgs, messagesPerDay: this.cfg.messagesPerDay, callMinutesThisMonth: Math.round(used * 100) / 100, callMinutesPerMonth: this.cfg.callMinutesPerMonth, callMinutesLeft: Math.round(left * 100) / 100, callsPaused: left < this.cfg.callReserveMin };
+  }
+
+  // ------------------------------------------------------------ waits
+  private open(kind: WaitKind, ref: string, title: string, opts: { projectId?: string | null; blocking: boolean; callEligible: boolean; openedAt?: number }): void {
+    const now = this.ctx.clock.now();
+    const id = `wait_${kind}_${ref}`.replace(/[^A-Za-z0-9_]/g, '_').slice(0, 80);
+    const r = this.ctx.db.run(`INSERT INTO waits(id, kind, ref, project_id, blocking, call_eligible, title, opened_at) VALUES (?,?,?,?,?,?,?,?)
+      ON CONFLICT(kind, ref) DO UPDATE SET title=excluded.title WHERE waits.resolved_at IS NULL`,
+      id, kind, ref, opts.projectId ?? null, opts.blocking ? 1 : 0, opts.callEligible ? 1 : 0, title.slice(0, 300), opts.openedAt ?? now);
+    // A resolved wait for the same thing that comes back (e.g. re-blocked) is a new wait.
+    if (!r.changes) {
+      const prev = this.ctx.db.get<WaitRow>('SELECT * FROM waits WHERE kind=? AND ref=?', kind, ref);
+      if (prev?.resolved_at) {
+        this.ctx.db.run('UPDATE waits SET resolved_at=NULL, resolved_how=NULL, acked_at=NULL, acked_by=NULL, message_at=NULL, message_status=NULL, call_at=NULL, call_status=NULL, opened_at=?, title=? WHERE id=?', now, title.slice(0, 300), prev.id);
+        this.ctx.events.emit('notify.wait_opened', `waiting on the operator again: ${title}`, { projectId: opts.projectId ?? undefined, data: { wait: prev.id } });
+      }
+    } else this.ctx.events.emit('notify.wait_opened', `waiting on the operator: ${title}`, { projectId: opts.projectId ?? undefined, data: { wait: id } });
+  }
+
+  private resolve(w: WaitRow, how: string): void {
+    if (this.ctx.db.run('UPDATE waits SET resolved_at=?, resolved_how=? WHERE id=? AND resolved_at IS NULL', this.ctx.clock.now(), how, w.id).changes) {
+      this.ctx.events.audit('supervisor', 'notify.wait_resolved', { projectId: w.project_id, target: w.id, detail: { how } });
+    }
+  }
+
+  /** Derive the set of open waits from durable state. Idempotent; cheap (indexed reads). */
+  scan(): void {
+    const db = this.ctx.db;
+    for (const a of db.all<{ id: string; action: string; reason: string; project_id: string | null; created_at: number }>("SELECT id, action, reason, project_id, created_at FROM approvals WHERE status='pending'"))
+      this.open('approval', a.id, `approval ${a.action}: ${a.reason}`, { projectId: a.project_id, blocking: true, callEligible: true, openedAt: a.created_at });
+    for (const w of db.all<{ id: string; key: string; title: string; project_id: string; status_reason: string | null }>("SELECT id, key, title, project_id, status_reason FROM work_items WHERE status='blocked'"))
+      this.open('item_blocked', w.id, `${w.key} blocked: ${w.status_reason ?? w.title}`, { projectId: w.project_id, blocking: true, callEligible: true });
+    for (const p of db.all<{ id: string; name: string; status: string; status_reason: string | null }>("SELECT id, name, status, status_reason FROM projects WHERE status IN ('blocked','completed','stopped','failed')")) {
+      if (p.status === 'blocked') this.open('project_blocked', p.id, `project ${p.name} blocked: ${p.status_reason ?? ''}`, { projectId: p.id, blocking: true, callEligible: true });
+      else this.open('project_done', `${p.id}:${p.status}`, `project ${p.name} ${p.status}${p.status_reason ? `: ${p.status_reason}` : ''}; start the next step when ready`, { projectId: p.id, blocking: false, callEligible: false });
+    }
+    // Backend outages: the latest event of each pair decides.
+    for (const [down, up, what] of [
+      ['vm.unavailable', 'vm.available', 'agent VMs unavailable'], ['gates.backend_unavailable', 'gates.backend_available', 'gate VMs unavailable'],
+      ['security.sandbox_unavailable', 'security.sandbox_ok', 'agent sandbox unavailable'], ['security.vm_backend_unavailable', 'security.vm_backend_ok', 'VM backend unusable'],
+    ] as const) {
+      const ev = db.get<{ id: number; type: string; message: string }>('SELECT id, type, message FROM events WHERE type IN (?, ?) ORDER BY id DESC LIMIT 1', down, up);
+      if (ev?.type === down) this.open('backend', down, `${what}: ${ev.message}`, { blocking: true, callEligible: false });
+    }
+    // Resolve what is no longer waiting.
+    for (const w of db.all<WaitRow>('SELECT * FROM waits WHERE resolved_at IS NULL')) {
+      if (w.kind === 'approval') {
+        const a = db.get<{ status: string }>('SELECT status FROM approvals WHERE id=?', w.ref);
+        if (a?.status !== 'pending') this.resolve(w, `approval ${a?.status ?? 'gone'}`);
+      } else if (w.kind === 'item_blocked') {
+        const i = db.get<{ status: string }>('SELECT status FROM work_items WHERE id=?', w.ref);
+        if (i?.status !== 'blocked') this.resolve(w, i?.status === 'cancelled' ? 'cancelled' : 'unblocked');
+      } else if (w.kind === 'project_blocked') {
+        const p = db.get<{ status: string }>('SELECT status FROM projects WHERE id=?', w.ref);
+        if (p?.status !== 'blocked') this.resolve(w, `project ${p?.status ?? 'gone'}`);
+      } else if (w.kind === 'project_done') {
+        const [pid, st] = w.ref.split(':');
+        const p = db.get<{ status: string }>('SELECT status FROM projects WHERE id=?', pid!);
+        if (p?.status !== st) this.resolve(w, `project ${p?.status ?? 'gone'}`);
+      } else if (w.kind === 'backend') {
+        const pair: Record<string, string> = { 'vm.unavailable': 'vm.available', 'gates.backend_unavailable': 'gates.backend_available', 'security.sandbox_unavailable': 'security.sandbox_ok', 'security.vm_backend_unavailable': 'security.vm_backend_ok' };
+        const ev = db.get<{ type: string }>('SELECT type FROM events WHERE type IN (?, ?) ORDER BY id DESC LIMIT 1', w.ref, pair[w.ref] ?? w.ref);
+        if (ev?.type !== w.ref) this.resolve(w, 'recovered');
+      }
+    }
+  }
+
+  /** Operator acknowledgement: stops escalation for that wait only (the underlying state is unchanged). */
+  ack(id: string, by: string): 'ok' | 'not found' | 'already answered' {
+    const w = this.ctx.db.get<WaitRow>('SELECT * FROM waits WHERE id=?', id);
+    if (!w) return 'not found';
+    if (w.resolved_at || w.acked_at) return 'already answered';
+    this.ctx.db.run('UPDATE waits SET acked_at=?, acked_by=? WHERE id=?', this.ctx.clock.now(), by, id);
+    this.ctx.events.audit(by, 'notify.ack', { projectId: w.project_id, target: id });
+    return 'ok';
+  }
+
+  openWaits(): WaitRow[] { return this.ctx.db.all<WaitRow>('SELECT * FROM waits WHERE resolved_at IS NULL ORDER BY opened_at'); }
+
+  // ------------------------------------------------------------ delivery
+  /** Startup: a send that was in flight when the process died is counted as sent (at most once, never twice). */
+  recover(): void {
+    const n = this.ctx.db.run("UPDATE notifications SET status='unknown', detail='process stopped while sending; counted as sent' WHERE status='sending'").changes;
+    this.ctx.db.run("UPDATE waits SET message_status='unknown' WHERE message_status='sending'");
+    this.ctx.db.run("UPDATE waits SET call_status='unknown' WHERE call_status='sending'");
+    if (n) this.ctx.events.emit('notify.recovered', `${n} notification(s) were in flight at the last stop; counted as sent, not repeated`, { level: 'warn' });
+  }
+
+  /** Called every tick: single-flight, so a slow channel never blocks the supervisor or double-sends. */
+  tick(): Promise<void> {
+    if (this.busy) return this.busy;
+    this.busy = (async () => { this.scan(); await this.deliver(); })().catch((e) => {
+      this.ctx.log.warn('notification delivery failed', { error: (e as Error).message });
+    }).finally(() => { this.busy = null; });
+    return this.busy;
+  }
+
+  private record(channel: 'message' | 'call', waits: string[], status: string, detail: string, billedSeconds = 0): number {
+    const now = this.ctx.clock.now(); const l = this.local(now);
+    const r = this.ctx.db.run('INSERT INTO notifications(ts, channel, wait_ids, status, detail, billed_seconds, day, month) VALUES (?,?,?,?,?,?,?,?)', now, channel, JSON.stringify(waits), status, detail.slice(0, 1000), billedSeconds, l.day, l.month);
+    return r.lastInsertRowid;
+  }
+
+  private async deliver(): Promise<void> {
+    if (this.cfg.backend === 'none') return; // waits are still tracked and shown; nothing can be delivered
+    const now = this.ctx.clock.now();
+    const open = this.ctx.db.all<WaitRow>('SELECT * FROM waits WHERE resolved_at IS NULL AND acked_at IS NULL ORDER BY blocking DESC, opened_at');
+    const quietNow = this.quiet(now);
+    // ---- messages (batched: everything due right now goes into one message)
+    // A failed send is retried every messageAfterMin, at most 3 times in all.
+    const failures = (w: WaitRow) => this.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM notifications WHERE channel='message' AND status='failed' AND wait_ids LIKE ?", `%"${w.id}"%`)!.n;
+    const due = open.filter((w) => now >= w.opened_at + this.cfg.messageAfterMin * 60_000 && (w.message_status === null
+      || (w.message_status === 'failed' && (w.message_at ?? 0) + this.cfg.messageAfterMin * 60_000 <= now && failures(w) < 3)));
+    if (due.length && !quietNow) {
+      const u = this.usage(now);
+      const soft = Math.floor(this.cfg.messagesPerDay * this.cfg.messageSoftCapPct / 100);
+      let send = due;
+      if (u.messagesToday >= this.cfg.messagesPerDay) send = [];
+      else if (u.messagesToday >= soft) send = due.filter((w) => w.blocking); // close to the cap: only what blocks work
+      const skipped = due.filter((w) => !send.includes(w));
+      for (const w of skipped) this.ctx.db.run("UPDATE waits SET message_status='suppressed_quota' WHERE id=?", w.id);
+      if (skipped.length) this.record('message', skipped.map((w) => w.id), 'suppressed', `daily message quota: ${u.messagesToday}/${this.cfg.messagesPerDay} used`);
+      if (send.length) await this.sendMessage(send, this.composeMessage(send));
+    }
+    // ---- calls (blocking waits only; one per wait; after the message; quiet hours and quota respected)
+    for (const w of this.ctx.db.all<WaitRow>("SELECT * FROM waits WHERE resolved_at IS NULL AND acked_at IS NULL AND call_eligible=1 AND blocking=1 AND call_status IS NULL AND message_status IN ('sent','unknown','suppressed_quota')")) {
+      const earliest = Math.max(w.opened_at + this.cfg.callAfterMin * 60_000, w.message_at ? w.message_at + this.cfg.minCallGapMin * 60_000 : 0);
+      if (now < earliest) continue;
+      if (this.callWindowClosed(now)) continue;
+      const u = this.usage(now);
+      if (u.callsPaused) {
+        this.ctx.db.run("UPDATE waits SET call_status='quota_paused' WHERE id=?", w.id);
+        const u2 = this.usage(now);
+        if (u2.messagesToday < this.cfg.messagesPerDay) await this.sendMessage([w], `[orchestrator] still waiting (calls paused: ${u.callMinutesLeft} of ${u.callMinutesPerMonth} call-minutes left this month, reserve ${this.cfg.callReserveMin}): ${w.title.slice(0, 200)}. ack: orchestrator ack ${w.id}`, true);
+        continue;
+      }
+      await this.call(w);
+    }
+  }
+
+  composeMessage(ws: WaitRow[]): string {
+    const lines = ws.slice(0, 8).map((w, i) => `${i + 1}) ${w.title.slice(0, 160)} [ack: orchestrator ack ${w.id}]`);
+    if (ws.length > 8) lines.push(`…and ${ws.length - 8} more (orchestrator status)`);
+    return `[orchestrator] ${ws.length} thing(s) need you:\n${lines.join('\n')}`;
+  }
+
+  private async sendMessage(ws: WaitRow[], text: string, followUp = false): Promise<void> {
+    const ids = ws.map((w) => w.id);
+    // Mark first (durable), then send: a crash in between counts as sent rather than sending twice.
+    const nid = this.record('message', ids, 'sending', followUp ? 'calls paused for quota' : `${ids.length} wait(s)`);
+    if (!followUp) for (const id of ids) this.ctx.db.run("UPDATE waits SET message_status='sending' WHERE id=?", id);
+    const r = await this.notifier.sendMessage(text);
+    const now = this.ctx.clock.now();
+    this.ctx.db.run('UPDATE notifications SET status=?, detail=COALESCE(?, detail) WHERE id=?', r.ok ? 'sent' : 'failed', r.error ?? null, nid);
+    if (!followUp) for (const id of ids) this.ctx.db.run('UPDATE waits SET message_status=?, message_at=? WHERE id=?', r.ok ? 'sent' : 'failed', now, id);
+    this.ctx.events.emit(r.ok ? 'notify.message_sent' : 'notify.message_failed', `${r.ok ? 'message sent' : 'message FAILED'} via ${this.notifier.name}: ${ids.length} wait(s)${r.error ? ` (${r.error})` : ''}`, { level: r.ok ? 'info' : 'warn', data: { waits: ids } });
+    this.ctx.events.audit('supervisor', 'notify.message', { detail: { waits: ids, ok: r.ok, channel: this.notifier.name } });
+  }
+
+  private async call(w: WaitRow): Promise<void> {
+    const text = `Orchestrator needs you: ${w.title.slice(0, 120)}`;
+    const nid = this.record('call', [w.id], 'sending', 'call');
+    this.ctx.db.run("UPDATE waits SET call_status='sending' WHERE id=?", w.id);
+    const r = await this.notifier.placeCall(text, this.cfg.maxCallSeconds);
+    const seconds = r.ok ? Math.ceil((r.seconds ?? this.cfg.maxCallSeconds) / this.cfg.callRoundSec) * this.cfg.callRoundSec : 0;
+    this.ctx.db.run('UPDATE notifications SET status=?, billed_seconds=?, detail=COALESCE(?, detail) WHERE id=?', r.ok ? 'sent' : 'failed', seconds, r.error ?? null, nid);
+    this.ctx.db.run('UPDATE waits SET call_status=?, call_at=? WHERE id=?', r.ok ? 'sent' : 'failed', this.ctx.clock.now(), w.id);
+    this.ctx.events.emit(r.ok ? 'notify.call_placed' : 'notify.call_failed', `${r.ok ? `call placed (${seconds}s billed)` : 'call FAILED'} via ${this.notifier.name}: ${w.title.slice(0, 120)}${r.error ? ` (${r.error})` : ''}`, { level: r.ok ? 'info' : 'warn', data: { wait: w.id } });
+    this.ctx.events.audit('supervisor', 'notify.call', { projectId: w.project_id, target: w.id, detail: { ok: r.ok, seconds } });
+  }
+}
