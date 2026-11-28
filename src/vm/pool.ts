@@ -32,6 +32,10 @@ export interface LeaseRow {
 export class VmWaitError extends Error {
   constructor(message: string, readonly retryMs: number) { super(message); this.name = 'VmWaitError'; }
 }
+/** The built-in secret scan found credentials in a workspace: nothing is exported; a task failure, not an auth problem. */
+export class VmSecretError extends Error {
+  constructor(message: string) { super(message); this.name = 'VmSecretError'; }
+}
 /** A provider's credential copy is missing or unsafe: an auth failure the operator must fix. */
 export class VmCredentialError extends Error {
   constructor(message: string) { super(message); this.name = 'VmCredentialError'; }
@@ -60,6 +64,14 @@ export class VmPool {
   private holdUntil = 0;
   private holdReason: string | null = null;
   private provisioning = new Map<string, Promise<LeaseRow>>();
+  /** Leases handed to tasks and not yet released: reconcile never destroys these. */
+  private inUse = new Map<string, number>();
+  /** Last state of the host's gaming pause, from `devvm list`. */
+  private hostPaused = false;
+
+  claim(id: string): void { this.inUse.set(id, (this.inUse.get(id) ?? 0) + 1); }
+  release(id: string): void { const n = (this.inUse.get(id) ?? 1) - 1; if (n > 0) this.inUse.set(id, n); else this.inUse.delete(id); }
+  busy(id: string): boolean { return this.inUse.has(id); }
 
   constructor(private ctx: Ctx) {}
 
@@ -67,7 +79,7 @@ export class VmPool {
   private get exe(): string { return this.ctx.cfg.vm.command!; }
 
   // ------------------------------------------------------------ availability
-  held(): boolean { return this.ctx.clock.now() < this.holdUntil; }
+  held(): boolean { return this.hostPaused || this.ctx.clock.now() < this.holdUntil; }
   holdStatus(): { until: number; reason: string } | null { return this.holdReason ? { until: this.holdUntil, reason: this.holdReason } : null; }
   private hold(reason: string, ms = this.ctx.cfg.vm.unavailableRetryMin * 60_000): void {
     const first = !this.holdReason;
@@ -105,8 +117,14 @@ export class VmPool {
     this.ctx.db.run(`UPDATE vm_leases SET ${keys.map((k) => `${k}=?`).join(', ')}, updated_at=? WHERE id=?`, ...keys.map((k) => (patch as Record<string, any>)[k]), this.ctx.clock.now(), id);
   }
 
-  /** The lease a task runs in. Provisions (or adopts a warm spare) when there is none. */
+  /** The lease a task runs in, claimed for the caller (release() it when done). Provisions or adopts when there is none. */
   async leaseFor(task: TaskRow): Promise<LeaseRow> {
+    const lease = await this.findOrObtain(task);
+    this.claim(lease.id);
+    return lease;
+  }
+
+  private async findOrObtain(task: TaskRow): Promise<LeaseRow> {
     const purpose: LeasePurpose = task.work_item_id && !task.read_only ? 'work' : 'review';
     const key = purpose === 'work' ? `w:${task.work_item_id}` : `r:${task.project_id}`;
     const pending = this.provisioning.get(key);
@@ -124,7 +142,9 @@ export class VmPool {
     const prior = this.ctx.db.get<{ g: number }>('SELECT MAX(generation) AS g FROM vm_leases WHERE purpose=? AND COALESCE(work_item_id, project_id)=?', purpose, purpose === 'work' ? task.work_item_id : task.project_id)?.g ?? 0;
     if (purpose === 'work') {
       const warm = this.ctx.db.get<LeaseRow>("SELECT * FROM vm_leases WHERE purpose='warm' AND status='ready' ORDER BY created_at LIMIT 1");
-      if (warm) {
+      if (warm && !this.busy(warm.id)) {
+        this.claim(warm.id); // protect it from a concurrent reconcile until the caller's own claim
+        setImmediate(() => this.release(warm.id));
         this.setRow(warm.id, { purpose: 'work', project_id: task.project_id, work_item_id: task.work_item_id, generation: prior + 1 });
         this.ctx.events.emit('vm.lease_adopted', `work item lease ${warm.id.slice(0, 8)} adopted from the warm pool`, { projectId: task.project_id, taskId: task.id });
         return this.ctx.db.get<LeaseRow>('SELECT * FROM vm_leases WHERE id=?', warm.id)!;
@@ -134,6 +154,7 @@ export class VmPool {
   }
 
   async provision(purpose: LeasePurpose, projectId: string | null, workItemId: string | null, generation = 1): Promise<LeaseRow> {
+    const holdOnFailure = purpose !== 'warm'; // a spare that cannot be booted never stops real work
     const problem = checkDevVmExecutable(this.ctx.cfg.vm.command);
     if (problem) { this.hold(`VM backend unusable: ${problem}`); throw new VmWaitError(problem, this.ctx.cfg.vm.unavailableRetryMin * 60_000); }
     const size = purpose === 'review' ? this.ctx.cfg.vm.review : this.ctx.cfg.vm.agent;
@@ -147,6 +168,7 @@ export class VmPool {
     if (r.code !== 0) {
       this.setRow(id, { status: 'gone', error: r.stderr.slice(0, 500) });
       await this.call(['destroy', id], { timeoutMs: 5 * 60_000 }).catch(() => undefined);
+      if (!holdOnFailure) throw new VmWaitError(`warm spare not provisioned: ${r.stderr.slice(-200)}`, 60_000);
       this.wait('could not provision a VM', r); // asleep, gaming pause, pool full or a host-side error: wait, never run here
     }
     let lease: { expires_at?: number } = {};
@@ -177,7 +199,7 @@ export class VmPool {
     }
     if (want('codex')) {
       const auth = readSecret(files.codex, 'Codex credential (auth.json from `codex login --device-auth`)');
-      try { JSON.parse(auth); } catch { throw new VmCredentialError(`${files.codex} is not valid JSON`); }
+      checkCodexAuth(auth, files.codex, !!this.ctx.cfg.providers.codex?.allowApiKeyBilling);
       const r = await this.call(['ssh', id, '--', 'umask 077; mkdir -p "$HOME/.codex" && cat > "$HOME/.codex/auth.json"'], { stdin: auth, timeoutMs: 120_000 });
       if (r.code !== 0) throw new Error(`codex credential copy failed (exit ${r.code})`);
     }
@@ -192,6 +214,7 @@ export class VmPool {
     let fresh: { last_refresh?: string }, cur: { last_refresh?: string };
     try { fresh = JSON.parse(r.stdout); cur = JSON.parse(readFileSync(file, 'utf8')); } catch { return; }
     if (!fresh.last_refresh || (cur.last_refresh && Date.parse(fresh.last_refresh) <= Date.parse(cur.last_refresh))) return;
+    try { checkCodexAuth(r.stdout, 'the refreshed auth.json from the VM', !!this.ctx.cfg.providers.codex?.allowApiKeyBilling); } catch { return; }
     const tmp = `${file}.${randomToken(4)}.tmp`;
     writeFileSync(tmp, r.stdout, { mode: 0o600 });
     renameSync(tmp, file);
@@ -221,7 +244,8 @@ export class VmPool {
    * session continues with its own partial edits.
    */
   async syncIn(lease: LeaseRow, ws: Workspace, cwd: string, dir: string, opts: { readOnly: boolean }): Promise<string> {
-    if (scanTree(cwd).length) throw new VmCredentialError('the built-in secret scan found credentials in the workspace; nothing was sent to the VM');
+    const hits = scanTree(cwd);
+    if (hits.length) throw new VmSecretError(`the built-in secret scan found credentials in the workspace (${hits.slice(0, 5).map((h) => `${h.path}:${h.line} ${h.rule}`).join('; ')}); nothing was sent to the VM`);
     const head = (await ws.gitIn(cwd, ['rev-parse', 'HEAD'])).stdout.trim();
     const pending = await this.workingPatch(ws, cwd);
     const marker = `${head}:${pending ? sha(pending) : '-'}`;
@@ -235,6 +259,9 @@ export class VmPool {
       const d = q(dir);
       const up = await this.call(['ssh', lease.id, '--', `set -e; umask 077; mkdir -p "$HOME"/${d}; cat > "$HOME"/${d}.bundle`], { stdin: createReadStream(bundle), timeoutMs: 15 * 60_000 });
       if (up.code !== 0) return this.lost(lease, up, 'sending the workspace');
+      // Uncommitted state travels on stdin as well (it can be large: never on a command line).
+      const pp = await this.call(['ssh', lease.id, '--', `umask 077; cat > "$HOME"/${d}.pending`], { stdin: pending, timeoutMs: 10 * 60_000 });
+      if (pp.code !== 0) return this.lost(lease, pp, 'sending uncommitted state');
       const script = [
         'set -e', `cd "$HOME"/${d}`,
         `if [ ! -d .git ]; then git init -q . ; fi`,
@@ -243,9 +270,12 @@ export class VmPool {
         // Keep a resumed session's partial edits when nothing changed on the control plane since the last sync.
         `if [ "$(cat .git/orch-synced 2>/dev/null)" != ${q(marker)} ] || [ ${opts.readOnly ? 1 : 0} = 1 ]; then`,
         `  git -c advice.detachedHead=false checkout -q -f --detach ${q(head)}; git clean -qfdx`,
-        pending ? `  printf %s ${q(Buffer.from(pending).toString('base64'))} | base64 -d | git apply --binary --whitespace=nowarn` : '  :',
+        `  if [ -s "$HOME"/${d}.pending ]; then git apply --binary --whitespace=nowarn "$HOME"/${d}.pending; fi`,
+        // Reviewers never load project-level agent config an implementer could have committed (hooks, MCP servers).
+        opts.readOnly ? '  rm -rf .claude .mcp.json .codex' : '  :',
         `  echo ${q(marker)} > .git/orch-synced`,
         'fi',
+        `rm -f "$HOME"/${d}.pending`,
       ].join('\n');
       const r = await this.call(['ssh', lease.id, '--', script], { timeoutMs: 10 * 60_000 });
       if (r.code !== 0) return this.lost(lease, r, 'checking out the workspace');
@@ -288,10 +318,16 @@ export class VmPool {
         const names = (await ws.gitIn(cwd, ['apply', '--numstat', '-z', file])).stdout.split('\0').map((l) => l.split('\t').pop() ?? '').filter(Boolean);
         if (names.some((n) => n === '.git' || n.startsWith('.git/') || n.includes('/.git/'))) throw new Error('the agent result touches .git; refused');
       }
-      // Start from the synced commit (an in-progress merge keeps MERGE_HEAD), then apply the guest's whole result.
-      await ws.gitIn(cwd, ['read-tree', '--reset', '-u', head]);
+      // Build the result tree in a private index first. Only if the patch applies cleanly is the worktree touched,
+      // so a failure leaves the supervisor's state (e.g. an in-progress merge with main's changes) exactly as it was.
+      const idx = join(tmp, 'index');
+      const env = { GIT_INDEX_FILE: idx };
+      await ws.gitIn(cwd, ['read-tree', head], { env });
+      if (patch.trim()) await ws.gitIn(cwd, ['apply', '--cached', '--binary', '--whitespace=nowarn', file], { env });
+      const tree = (await ws.gitIn(cwd, ['write-tree'], { env })).stdout.trim();
+      // Now switch the worktree to that tree (an in-progress merge keeps MERGE_HEAD; ignored files in the way are replaced).
+      await ws.gitIn(cwd, ['read-tree', '--reset', '-u', tree]);
       await ws.gitIn(cwd, ['clean', '-qfd']);
-      if (patch.trim()) await ws.gitIn(cwd, ['apply', '--binary', '--whitespace=nowarn', file]);
       return { files: patch ? (patch.match(/^diff --git /gm) ?? []).length : 0 };
     } finally { rmSync(tmp, { recursive: true, force: true }); }
   }
@@ -343,8 +379,15 @@ export class VmPool {
       'if [ -f "$HOME/.orch/credentials.env" ]; then set -a; . "$HOME/.orch/credentials.env"; set +a; fi',
       'unset ANTHROPIC_API_KEY OPENAI_API_KEY CODEX_API_KEY GITHUB_TOKEN GH_TOKEN',
       `export HTTPS_PROXY=${q(proxy)} HTTP_PROXY=${q(proxy)} https_proxy=${q(proxy)} http_proxy=${q(proxy)} NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1 ${vars.join(' ')}`,
-      `echo $$ > ${pid}`,
-      `exec ${q(cmd)} ${args.map(map).join(' ')}`,
+      // Run the CLI as a job (stdin kept) so its pid can be stopped later, and keep exit statuses 75/255 for the
+      // transport: a CLI that itself exits with them is reported as 1.
+      'exec 3<&0',
+      `${q(cmd)} ${args.map(map).join(' ')} <&3 &`,
+      `child=$!; echo "$child" > ${pid}`,
+      'set +e', 'wait "$child"; rc=$?',
+      `rm -f ${pid}`,
+      'if [ "$rc" = 255 ] || [ "$rc" = 75 ]; then rc=1; fi',
+      'exit "$rc"',
     ].join('\n');
     // The local devvm process gets only its own minimal environment (no agent or provider variables).
     return { cmd: resolveDevVm(this.exe), args: ['ssh', lease.id, '--', script], env: devvmEnv() };
@@ -360,27 +403,21 @@ export class VmPool {
    * Called every tick: renew leases in use before their TTL, destroy leases whose item is merged/cancelled/blocked
    * (or whose project stopped), keep the warm pool only while there is runnable work, and retry failed destroys.
    */
-  async reconcile(opts: { runnableWork: boolean; busyLeases: Set<string> }): Promise<void> {
+  async reconcile(opts: { runnableWork: boolean }): Promise<void> {
     if (!this.enabled) return;
-    const now = this.ctx.clock.now();
+    await this.refreshPause();
     for (const l of this.rows("status='destroying'")) await this.destroy(l.id, l.error ?? 'retry');
-    for (const l of this.rows("status='ready'")) {
-      if (opts.busyLeases.has(l.id)) { await this.renewIfDue(l, now); continue; }
-      let why: string | null = null;
-      if (l.purpose === 'work') {
-        const w = l.work_item_id ? this.ctx.db.get<{ status: string }>('SELECT status FROM work_items WHERE id=?', l.work_item_id) : undefined;
-        if (!w || ['merged', 'done', 'cancelled', 'blocked'].includes(w.status)) why = `work item ${w?.status ?? 'gone'}`;
-      }
-      if (l.project_id) {
-        const p = this.ctx.db.get<{ status: string }>('SELECT status FROM projects WHERE id=?', l.project_id);
-        if (!p || ['completed', 'stopped', 'failed', 'blocked', 'paused'].includes(p.status)) why ??= `project ${p?.status ?? 'gone'}`;
-      }
-      if (l.purpose === 'review' && !opts.runnableWork) why ??= 'no runnable work';
-      if (l.purpose === 'warm' && !opts.runnableWork) why ??= 'no runnable work: letting the PC sleep';
-      if (why) await this.destroy(l.id, why);
+    for (const snapshot of this.rows("status='ready'")) {
+      // Re-read each lease right before acting: tasks may have claimed or adopted it while we were busy.
+      const l = this.ctx.db.get<LeaseRow>("SELECT * FROM vm_leases WHERE id=? AND status='ready'", snapshot.id);
+      if (!l) continue;
+      const now = this.ctx.clock.now();
+      if (this.busy(l.id)) { await this.renewIfDue(l, now); continue; }
+      const why = this.destroyReason(l, opts.runnableWork);
+      if (why && !this.busy(l.id)) await this.destroy(l.id, why);
       else await this.renewIfDue(l, now);
     }
-    if (opts.runnableWork && !this.held()) {
+    if (opts.runnableWork && !this.held() && !this.hostPaused) {
       const warm = this.rows("status IN ('provisioning','ready') AND purpose='warm'").length + [...this.provisioning.keys()].filter((k) => k.startsWith('warm')).length;
       for (let i = warm; i < this.ctx.cfg.vm.warmPool; i++) {
         const key = `warm:${randomToken(4)}`;
@@ -390,7 +427,39 @@ export class VmPool {
     }
   }
 
+  private destroyReason(l: LeaseRow, runnableWork: boolean): string | null {
+    if (l.purpose === 'work') {
+      const w = l.work_item_id ? this.ctx.db.get<{ status: string }>('SELECT status FROM work_items WHERE id=?', l.work_item_id) : undefined;
+      if (!w || ['merged', 'done', 'cancelled', 'blocked'].includes(w.status)) return `work item ${w?.status ?? 'gone'}`;
+    }
+    if (l.project_id) {
+      // A paused project keeps its VMs (resumable sessions, partial edits); finished or stopped ones do not.
+      const p = this.ctx.db.get<{ status: string }>('SELECT status FROM projects WHERE id=?', l.project_id);
+      if (!p || ['completed', 'stopped', 'failed', 'blocked'].includes(p.status)) return `project ${p?.status ?? 'gone'}`;
+    }
+    if (l.purpose === 'review' && !runnableWork) return 'no runnable work';
+    if (l.purpose === 'warm' && !runnableWork) return 'no runnable work: letting the PC sleep';
+    return null;
+  }
+
+  /** `devvm pause` closes the host's admission; while it is set no new agent work starts, even in existing VMs. */
+  private async refreshPause(): Promise<void> {
+    const r = await this.call(['list'], { timeoutMs: 60_000 });
+    if (r.code !== 0) return; // asleep or unreachable: nothing to learn (provisioning will wake it when needed)
+    let paused = false;
+    try { paused = !!JSON.parse(r.stdout).paused; } catch { return; }
+    if (paused && !this.hostPaused && !this.holdReason) {
+      this.holdReason = 'gaming pause (devvm pause)';
+      this.ctx.events.emit('vm.unavailable', 'gaming pause is on (devvm pause): agent work stays queued until `devvm resume`', { level: 'warn' });
+      this.ctx.events.audit('supervisor', 'vm.unavailable', { detail: { reason: 'gaming pause' } });
+    }
+    const ended = !paused && this.hostPaused;
+    this.hostPaused = paused;
+    if (ended && this.ctx.clock.now() >= this.holdUntil) this.available(); // one 'available' notice per outage
+  }
+
   private async renewIfDue(l: LeaseRow, now: number): Promise<void> {
+    if (this.hostPaused) return; // during a gaming pause leases are not extended: idle VMs expire and free the PC
     if (!l.expires_at || l.expires_at - now > this.ctx.cfg.vm.agent.renewBeforeMin * 60_000) return;
     const r = await this.call(['renew', l.id, '--ttl-minutes', String(this.ctx.cfg.vm.agent.ttlMinutes)], { timeoutMs: 120_000 });
     if (r.code === 0) {
@@ -413,10 +482,6 @@ export class VmPool {
     return n;
   }
 
-  /** Destroy every lease of a work item now (merge, cancel, block). */
-  async releaseItem(workItemId: string, why: string): Promise<void> {
-    for (const l of this.rows("status='ready' AND work_item_id=?", workItemId)) await this.destroy(l.id, why);
-  }
 }
 
 function sha(s: string): string { return createHash('sha256').update(s).digest('hex').slice(0, 16); }
@@ -430,3 +495,11 @@ function safeList(d: string): string[] {
 
 /** devvm/ssh exit statuses that mean the VM connection failed rather than the command. */
 export const VM_EXIT_LOST = new Set([EX_UNAVAILABLE, EX_SSH]);
+
+/** The Codex credential a VM gets must be a ChatGPT sign-in (subscription), never API-key billing unless authorized. */
+export function checkCodexAuth(raw: string, where: string, allowApiKeyBilling: boolean): void {
+  let j: { OPENAI_API_KEY?: string | null; auth_mode?: string; tokens?: unknown };
+  try { j = JSON.parse(raw); } catch { throw new VmCredentialError(`${where} is not valid JSON`); }
+  const apiKey = !!j.OPENAI_API_KEY || /api.?key/i.test(j.auth_mode ?? '') || !j.tokens;
+  if (apiKey && !allowApiKeyBilling) throw new VmCredentialError(`${where} is API-key authentication (or has no ChatGPT tokens); API billing is not authorized (providers.codex.allowApiKeyBilling). Use \`codex login --device-auth\`.`);
+}

@@ -18,7 +18,7 @@ import { schemaFor } from './schemas.js';
 import { Workflow } from './workflow.js';
 import { gateBackendSelfCheck } from './gate-backend.js';
 import { checkDevVmExecutable } from '../vm/devvm.js';
-import { credentialFiles, VmCredentialError, VmPool, VmWaitError, VM_EXIT_LOST, type LeaseRow } from '../vm/pool.js';
+import { credentialFiles, VmCredentialError, VmPool, VmSecretError, VmWaitError, VM_EXIT_LOST, type LeaseRow } from '../vm/pool.js';
 
 const RUNNABLE_PROJECT = ['planning', 'debating', 'active', 'auditing', 'releasing'];
 /** Lock contents held by live Supervisor instances in this process (a same-pid lock not in here is stale). */
@@ -263,7 +263,7 @@ export class Supervisor {
     if (now - this.lastVmReconcile < 30_000 && this.ticks > 1) return;
     this.lastVmReconcile = now;
     const runnableWork = !!this.ctx.db.get("SELECT 1 FROM tasks t JOIN projects p ON p.id=t.project_id WHERE t.status IN ('queued','running') AND p.status IN ('planning','debating','active','auditing','releasing') LIMIT 1");
-    this.vmReconcile = this.vmPool.reconcile({ runnableWork, busyLeases: new Set(this.taskLeases.values()) })
+    this.vmReconcile = this.vmPool.reconcile({ runnableWork })
       .catch((e) => this.ctx.log.warn('VM reconcile failed', { error: (e as Error).message }))
       .finally(() => { this.vmReconcile = null; });
   }
@@ -439,10 +439,12 @@ export class Supervisor {
     }
     // Agent backend "devvm": get this task's VM and ship the workspace in before building the prompt.
     let vm: { lease: LeaseRow; dir: string; head: string } | null = null;
+    let claimed: string | null = null;
     if (this.vmPool.enabled) {
       const keepAlive = setInterval(() => { if (!ctx.queue.heartbeat(task.id, this.instanceId, ctx.cfg.supervisor.leaseMs, null)) ac.abort(); }, ctx.cfg.supervisor.heartbeatMs);
       try {
         const lease = await this.vmPool.leaseFor(task);
+        claimed = lease.id; // claimed before the workspace sync, so housekeeping cannot destroy it under us
         const dir = this.vmPool.guestDir(task, cwd);
         const head = await this.vmPool.syncIn(lease, this.workflow.ws(project), cwd, dir, { readOnly: !!task.read_only });
         vm = { lease, dir, head };
@@ -450,6 +452,11 @@ export class Supervisor {
         if (e instanceof VmWaitError) {
           // Not the task's fault: it waits (durable) and resumes or is rebuilt from checkpoints later.
           ctx.queue.release(task.id, this.instanceId, { status: 'queued', cls: 'interrupted', message: e.message, countAttempt: false, notBefore: ctx.clock.now() + e.retryMs, ...(e.retryMs === 0 ? { clearSession: true } : {}) });
+        } else if (e instanceof VmSecretError) {
+          // Credentials in the workspace: nothing leaves this host. A task failure (bounded attempts), not an auth problem.
+          ctx.queue.updateInput(task.id, { resume_reason: e.message });
+          ctx.queue.release(task.id, this.instanceId, { status: 'queued', cls: 'task_failure', message: e.message, countAttempt: true, notBefore: ctx.clock.now() + 30_000 });
+          ctx.events.emit('security.secret_export_blocked', `${task.kind} ${task.id}: ${e.message}`, { projectId: task.project_id, taskId: task.id, level: 'error' });
         } else if (e instanceof VmCredentialError) {
           ctx.capacity.recordFailure(route.provider, { cls: 'auth', message: e.message });
           ctx.policy.request('provider_reauthentication', `Agent VMs cannot get ${route.provider} credentials: ${e.message}`, { requestedBy: 'supervisor', dedup: `vmcred:${route.provider}:${ctx.capacity.get(route.provider).failures}` });
@@ -457,13 +464,17 @@ export class Supervisor {
         } else {
           ctx.queue.release(task.id, this.instanceId, { status: 'queued', cls: 'transient', message: `VM setup failed: ${(e as Error).message}`, countAttempt: true, notBefore: ctx.clock.now() + 30_000 });
         }
+        if (claimed) this.vmPool.release(claimed);
         return;
       } finally { clearInterval(keepAlive); }
       this.taskLeases.set(task.id, vm.lease.id);
     }
     try {
       await this.runInWorkspace(task, route, ac, adapter, project, agent, wasRecovering, cwd, extra, vm);
-    } finally { this.taskLeases.delete(task.id); }
+    } finally {
+      this.taskLeases.delete(task.id);
+      if (claimed) this.vmPool.release(claimed);
+    }
   }
 
   private async runInWorkspace(task: TaskRow, route: Extract<RouteDecision, { provider: string }>, ac: AbortController, adapter: NonNullable<ReturnType<Ctx['adapters']['get']>>,
@@ -540,7 +551,8 @@ export class Supervisor {
           ctx.queue.release(task.id, this.instanceId, { status: 'queued', cls: wait ? 'interrupted' : 'transient', message: `could not take the result back from the VM: ${(e as Error).message}`, countAttempt: !wait, notBefore: ctx.clock.now() + (wait ? (e as VmWaitError).retryMs : 30_000) });
           return;
         }
-      } else if (result.ok) {
+      } else if (result.ok || !['usage_limit', 'interrupted', 'rate_limit'].includes(result.failure?.cls ?? '')) {
+        // Read-only work leaves nothing behind in the shared review VM unless its session may still be resumed.
         await this.vmPool.cleanupDir(vm.lease, vm.dir);
       }
     }

@@ -72,6 +72,13 @@ Stated plainly so nothing is over-claimed. See `docs/acceptance-matrix.md` for w
   approval; `vm.codexAuthWriteBack` can keep the refreshed Codex file (operator decision).
 - **Windows Firewall rules apply per program**, so they also restrict personal VirtualBox VMs started with the same
   binaries on that PC.
+- **The egress proxy allows names, not content.** A CONNECT tunnel to an allowlisted host that shares a CDN address
+  with other sites could carry a different TLS server name (domain fronting). The proxy refuses request bodies on
+  plain-HTTP GET/HEAD and uses one request per upstream connection, but it does not inspect TLS.
+- **Reviewers ignore project-level agent config.** In the shared review VM, `.claude/`, `.mcp.json` and `.codex/` are
+  removed from the reviewed checkout, so an implementer cannot plant hooks or MCP servers that run during reviews.
+- **During a gaming pause** no new agent work starts and leases are not renewed (idle VMs expire and free the PC);
+  running tasks finish.
 - **Only Debian packages are cached** by the egress proxy; npm and pip traffic is HTTPS and passes through uncached.
 - **Agents in a VM run as the guest's `dev` user**, which has sudo inside its own throwaway VM. Isolation between
   implementer and reviewer comes from separate VMs, and egress control lives outside the guest.

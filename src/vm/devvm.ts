@@ -95,7 +95,8 @@ export async function devvm(executable: string, args: string[], opts: { stdin?: 
   const problem = checkDevVmExecutable(executable);
   if (problem) return { exitCode: null, signal: null, stdout: '', stderr: '', timedOut: false, aborted: false, spawnError: problem, durationMs: 0, unavailable: true };
   const r = await runProcess(resolveDevVm(executable), args, { cwd: opts.cwd ?? tmpdir(), env: devvmEnv(), stdin: opts.stdin, timeoutMs: opts.timeoutMs, signal: opts.signal, onLine: opts.onLine, onSpawn: opts.onSpawn, maxCaptureBytes: opts.maxCaptureBytes ?? 2 * 1024 * 1024, killGraceMs: DEVVM_KILL_GRACE_MS });
-  const unavailable = !!r.spawnError || r.exitCode === EX_UNAVAILABLE || r.exitCode === EX_SSH;
+  // A local spawn failure caused by our own arguments (E2BIG) is a bug to report, not a VM host outage.
+  const unavailable = (!!r.spawnError && !/E2BIG/.test(r.spawnError)) || r.exitCode === EX_UNAVAILABLE || r.exitCode === EX_SSH;
   return { ...r, unavailable };
 }
 

@@ -142,6 +142,9 @@ export class EgressProxy {
     const client = req.socket.remoteAddress;
     let url: URL;
     try { url = new URL(req.url ?? ''); } catch { res.writeHead(400).end('absolute URL required\n'); return; }
+    // A GET/HEAD with a body could smuggle a second request to the upstream (e.g. another Host on a shared CDN).
+    const bodied = req.headers['transfer-encoding'] !== undefined || Number(req.headers['content-length'] ?? 0) > 0;
+    if (bodied) { this.deny('http', client, '', 0, 'request body on GET/HEAD refused'); res.writeHead(400).end('request body not allowed\n'); return; }
     if (url.protocol !== 'http:' || (req.method !== 'GET' && req.method !== 'HEAD')) { this.deny('http', client, url.hostname, 0, 'only GET/HEAD over plain HTTP are proxied; use CONNECT for HTTPS'); res.writeHead(403).end('egress refused\n'); return; }
     const port = Number(url.port || 80);
     const d = await this.decide(client, url.hostname, port);
@@ -158,7 +161,8 @@ export class EgressProxy {
     const headers: Record<string, string> = {};
     for (const [k, v] of Object.entries(req.headers)) if (typeof v === 'string' && !/^(proxy-|connection$|keep-alive$|te$|trailer$|upgrade$|transfer-encoding$)/i.test(k)) headers[k] = v;
     headers.host = url.host;
-    const up = httpRequest({ host: d.addr, port, method: req.method, path: url.pathname + url.search, headers }, (ur) => {
+    headers.connection = 'close'; // one request per upstream connection
+    const up = httpRequest({ host: d.addr, port, method: req.method, path: url.pathname + url.search, headers, agent: false }, (ur) => {
       this.stats.allowed++;
       this.log({ decision: 'allow', kind: 'http', client, host: url.hostname, path: url.pathname, status: ur.statusCode });
       res.writeHead(ur.statusCode ?? 502, ur.headers);
@@ -173,7 +177,7 @@ export class EgressProxy {
       ur.pipe(res);
     });
     up.on('error', () => { if (!res.headersSent) res.writeHead(502).end('upstream error\n'); else res.destroy(); });
-    req.pipe(up);
+    up.end(); // never forward a request body
   }
 
   /** Keep the cache under cacheMaxMb by removing the least recently written files. */
