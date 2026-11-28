@@ -36,7 +36,7 @@ export type WaitKind = 'approval' | 'item_blocked' | 'project_blocked' | 'projec
 export interface WaitRow {
   id: string; kind: WaitKind; ref: string; project_id: string | null; blocking: number; call_eligible: number; title: string;
   opened_at: number; resolved_at: number | null; resolved_how: string | null; acked_at: number | null; acked_by: string | null;
-  message_at: number | null; message_status: string | null; message_attempts: number; suppressed_day: string | null; call_at: number | null; call_status: string | null;
+  message_at: number | null; message_status: string | null; message_attempts: number; suppressed_day: string | null; call_paused_month: string | null; call_at: number | null; call_status: string | null;
 }
 
 interface LocalTime { y: number; mo: number; d: number; h: number; mi: number; day: string; month: string }
@@ -91,7 +91,7 @@ export class Escalation {
       this.ctx.events.emit('notify.wait_opened', `waiting on the operator: ${t}`, { projectId: opts.projectId ?? undefined, data: { wait: id } });
     } else if (prev.resolved_at) {
       // The same thing waiting again (e.g. re-blocked) is a new wait with fresh timers.
-      this.ctx.db.run('UPDATE waits SET resolved_at=NULL, resolved_how=NULL, acked_at=NULL, acked_by=NULL, message_at=NULL, message_status=NULL, message_attempts=0, suppressed_day=NULL, call_at=NULL, call_status=NULL, opened_at=?, title=? WHERE id=?', now, t, prev.id);
+      this.ctx.db.run('UPDATE waits SET resolved_at=NULL, resolved_how=NULL, acked_at=NULL, acked_by=NULL, message_at=NULL, message_status=NULL, message_attempts=0, suppressed_day=NULL, call_paused_month=NULL, call_at=NULL, call_status=NULL, opened_at=?, title=? WHERE id=?', now, t, prev.id);
       this.ctx.events.emit('notify.wait_opened', `waiting on the operator again: ${t}`, { projectId: opts.projectId ?? undefined, data: { wait: prev.id } });
     } else if (prev.title !== t) {
       this.ctx.db.run('UPDATE waits SET title=? WHERE id=?', t, prev.id); // no event: same wait, new wording
@@ -208,7 +208,10 @@ export class Escalation {
       if (send.length) await this.sendMessage(send, this.composeMessage(send));
     }
     // ---- calls: blocking waits only; one call covers everything due now; quiet hours and quota respected
-    const callable = this.ctx.db.all<WaitRow>(`SELECT * FROM waits WHERE resolved_at IS NULL AND acked_at IS NULL AND call_eligible=1 AND blocking=1 AND call_status IS NULL
+    const month = this.local(now).month;
+    // A wait whose call was paused for quota becomes callable again in a later month.
+    const callable = this.ctx.db.all<WaitRow>(`SELECT * FROM waits WHERE resolved_at IS NULL AND acked_at IS NULL AND call_eligible=1 AND blocking=1
+      AND (call_status IS NULL OR (call_status='quota_paused' AND COALESCE(call_paused_month, '') != '${month.replace(/[^0-9-]/g, '')}'))
       AND (message_status IN ('sent','unknown','suppressed_quota') OR (message_status='failed' AND message_attempts >= 3)) ORDER BY opened_at`).filter((w) => {
       let earliest = w.opened_at + this.cfg.callAfterMin * 60_000;
       // A message held by quiet hours (or retried) went out late: the call still waits minCallGapMin after it.
@@ -219,10 +222,11 @@ export class Escalation {
     if (!callable.length || this.callWindowClosed(now)) return;
     const u = this.usage(now);
     if (u.callMinutesLeft - this.callCostMin() < this.cfg.callReserveMin) {
-      for (const w of callable) this.ctx.db.run("UPDATE waits SET call_status='quota_paused' WHERE id=?", w.id);
-      if (this.usage(now).messagesToday < this.cfg.messagesPerDay) {
-        const list = callable.slice(0, 5).map((w) => `${w.title.slice(0, 120)} [ack: orchestrator ack ${w.id}]`).join('\n');
-        await this.sendMessage(callable, `[orchestrator] still waiting on you; calls are paused for quota (${u.callMinutesLeft} of ${u.callMinutesPerMonth} call-minutes left this month, reserve ${this.cfg.callReserveMin}):\n${list}`, true);
+      const fresh = callable.filter((w) => w.call_status !== 'quota_paused'); // already told about this month's pause
+      for (const w of callable) this.ctx.db.run("UPDATE waits SET call_status='quota_paused', call_paused_month=? WHERE id=?", month, w.id);
+      if (fresh.length && this.usage(now).messagesToday < this.cfg.messagesPerDay) {
+        const list = fresh.slice(0, 5).map((w) => `${w.title.slice(0, 120)} [ack: orchestrator ack ${w.id}]`).join('\n');
+        await this.sendMessage(fresh, `[orchestrator] still waiting on you; calls are paused for quota (${u.callMinutesLeft} of ${u.callMinutesPerMonth} call-minutes left this month, reserve ${this.cfg.callReserveMin}):\n${list}`, true);
       }
       return;
     }
@@ -243,7 +247,8 @@ export class Escalation {
     const ids = ws.map((w) => w.id);
     // Mark first (durable), then send: a crash in between counts as sent rather than sending twice.
     const nid = this.record('message', ids, 'sending', followUp ? 'calls paused for quota' : `${ids.length} wait(s)`);
-    if (!followUp) for (const id of ids) this.ctx.db.run("UPDATE waits SET message_status='sending' WHERE id=?", id);
+    // message_at is set with 'sending', so a send recovered as 'unknown' still has its time (held-message rule).
+    if (!followUp) for (const id of ids) this.ctx.db.run("UPDATE waits SET message_status='sending', message_at=? WHERE id=?", this.ctx.clock.now(), id);
     const r = await this.safely(() => this.notifier.sendMessage(text));
     const now = this.ctx.clock.now();
     this.ctx.db.run('UPDATE notifications SET status=?, detail=COALESCE(?, detail) WHERE id=?', r.ok ? 'sent' : 'failed', r.error ?? null, nid);

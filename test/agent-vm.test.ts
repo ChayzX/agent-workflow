@@ -430,3 +430,23 @@ test('review#67 7: an outage announced before a restart is resolved once the hos
     assert.equal(last?.type, 'vm.available');
   } finally { h.cleanup(); }
 });
+
+test('review#67 r2: a reachable but full host is one outage until a VM is provisioned (no flapping)', async () => {
+  const fake = installFake();
+  fake.setMode({ mode: 'full' });
+  const h = vmHarness(fake);
+  try {
+    const pool = h.sup.vmPool;
+    for (let i = 0; i < 30; i++) {
+      await pool.reconcile({ runnableWork: false });
+      await pool.provision('work', null, null).catch(() => undefined);
+      h.clock.advance(61_000);
+    }
+    const n = (t: string) => h.ctx.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM events WHERE type=?', t)!.n;
+    assert.equal(n('vm.unavailable'), 1);
+    assert.equal(n('vm.available'), 0);
+    fake.setMode({ mode: 'ok' });
+    await pool.provision('work', null, null);
+    assert.equal(n('vm.available'), 1, 'recovery is announced once a VM is actually provisioned');
+  } finally { h.cleanup(); }
+});

@@ -233,3 +233,20 @@ test('review#67: no event flood; a throwing channel; suppression retried next da
     resolveCall();
   } finally { e.h.cleanup(); }
 });
+
+test('review#67 r2: a call paused for quota is placed after the month rolls over', async () => {
+  const { h, fake, esc } = setup(chicago(10, 0, 30), (c) => { c.notify.callMinutesPerMonth = 2; c.notify.callReserveMin = 2; });
+  try {
+    approval(h);
+    await at(h, esc, chicago(10, 5, 30));
+    await at(h, esc, chicago(10, 15, 30));
+    assert.equal(fake.calls.length, 0);
+    assert.ok(h.ctx.db.get("SELECT 1 FROM waits WHERE call_status='quota_paused'"));
+    await at(h, esc, chicago(10, 20, 30));
+    assert.equal(fake.messages.filter((m) => /calls are paused/.test(m)).length, 1, 'one pause notice per month');
+    // December: a fresh call-minute budget (2 - 1 is still under the reserve, so raise the budget the way an operator would).
+    h.ctx.cfg.notify.callMinutesPerMonth = 10;
+    await at(h, esc, chicago(9, 0, 1, 12));
+    assert.equal(fake.calls.length, 1, 'called in the new month');
+  } finally { h.cleanup(); }
+});

@@ -196,7 +196,7 @@ const MIGRATIONS: string[] = [
   CREATE TABLE waits (
     id TEXT PRIMARY KEY, kind TEXT NOT NULL, ref TEXT NOT NULL, project_id TEXT, blocking INTEGER NOT NULL, call_eligible INTEGER NOT NULL,
     title TEXT NOT NULL, opened_at INTEGER NOT NULL, resolved_at INTEGER, resolved_how TEXT, acked_at INTEGER, acked_by TEXT,
-    message_at INTEGER, message_status TEXT, message_attempts INTEGER NOT NULL DEFAULT 0, suppressed_day TEXT,
+    message_at INTEGER, message_status TEXT, message_attempts INTEGER NOT NULL DEFAULT 0, suppressed_day TEXT, call_paused_month TEXT,
     call_at INTEGER, call_status TEXT, UNIQUE(kind, ref)
   );
   CREATE INDEX waits_open ON waits(resolved_at, acked_at);
