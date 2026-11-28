@@ -148,8 +148,13 @@ orchestrator doctor
 
 ## Status
 
-**v0.1.1.** Every merge is independently reviewed by an agent; the reviews have found and fixed dozens of defects, each
-with a regression test. `npm test` passes 69 of 69. Changes per release: `CHANGELOG.md`.
+**v0.1.2.** Every merge is independently reviewed by an agent; the reviews have found and fixed dozens of defects, each
+with a regression test. `npm test` passes all tests that can run here (3 need bubblewrap). Changes per release: `CHANGELOG.md`.
+
+- **New in 0.1.2 (tested against fakes only, not yet on real hardware):** quality gates, release verification and
+  agent sessions can run in throwaway VMs on a separate host (`deploy/devvm/`), with an allowlist egress proxy; and
+  operator notifications with escalation, quiet hours and quotas (the phone channel is not connected yet). See
+  `docs/acceptance-matrix.md` for what is verified.
 
 - **Verified live:**
   - A complete product, `wordfreq`, built autonomously from one goal by real Claude agents. Verified release:

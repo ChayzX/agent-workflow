@@ -189,7 +189,7 @@ test('egress proxy: only allowlisted names to public addresses; LAN, internal re
   for (const [host, port] of [['evil.com', 443], ['192.168.1.1', 443], ['registry.npmjs.org', 22], ['pantry.example.org', 443], ['api.pantrybot.test', 443], ['[::1]', 443]] as const) {
     assert.equal(hostDecision(policy, host, port).ok, false, `${host}:${port}`);
   }
-  for (const a of ['10.1.2.3', '172.16.0.1', '192.168.40.5', '127.0.0.1', '169.254.1.1', '100.64.0.1', '0.0.0.0', '::1', 'fd00::1', 'fe80::1', '::ffff:192.168.0.1', '224.0.0.1']) assert.ok(isInternalAddress(a), a);
+  for (const a of ['10.1.2.3', '172.16.0.1', '192.168.1.5', '127.0.0.1', '169.254.1.1', '100.64.0.1', '0.0.0.0', '::1', 'fd00::1', 'fe80::1', '::ffff:192.168.0.1', '224.0.0.1']) assert.ok(isInternalAddress(a), a);
   for (const a of ['104.16.0.1', '151.101.1.1', '2606:4700::1111']) assert.ok(!isInternalAddress(a), a);
 
   // Live proxy: an allowlisted name that resolves to a LAN address (e.g. a poisoned record) is refused.
@@ -199,7 +199,7 @@ test('egress proxy: only allowlisted names to public addresses; LAN, internal re
   const upPort = (upstream.address() as { port: number }).port;
   const cache = mkdtempSync(join(tmpdir(), 'orch-egress-cache-'));
   const log = join(cache, 'egress.jsonl');
-  const resolve = async (h: string) => (h === 'mirror.test' ? ['127.0.0.1'] : h === 'deb.debian.org' ? ['192.168.40.5'] : ['104.16.0.1']);
+  const resolve = async (h: string) => (h === 'mirror.test' ? ['127.0.0.1'] : h === 'deb.debian.org' ? ['192.168.1.5'] : ['104.16.0.1']);
   const proxy = new EgressProxy({ ...policy, allowPorts: [443, 80, upPort], listen: '127.0.0.1', port: 0, logFile: log, cacheDir: cache, cacheMaxMb: 10, resolve, allowLoopbackForTests: true });
   const { port } = await proxy.start();
   const connectTo = (target: string) => new Promise<string>((res) => {
