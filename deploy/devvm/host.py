@@ -87,12 +87,18 @@ foreach ($r in $net.rules) {
   $if = $rule | Get-NetFirewallInterfaceFilter; $it = $rule | Get-NetFirewallInterfaceTypeFilter
   $pf = $rule | Get-NetFirewallPortFilter; $af = $rule | Get-NetFirewallAddressFilter
   $app = $rule | Get-NetFirewallApplicationFilter; $svc = $rule | Get-NetFirewallServiceFilter
-  if (@($if.InterfaceAlias) -notcontains $net.alias -or @($it.InterfaceType) -notcontains 'Any' -or $pf.Protocol -ne $r.protocol `
-      -or @($af.RemoteAddress) -notcontains 'Any' -or @($af.LocalAddress) -notcontains 'Any' -or $app.Program -ne 'Any' -or $svc.Service -ne 'Any') {
+  $any = { param($v) (@($v) -join ',') -eq 'Any' }
+  if (@($if.InterfaceAlias) -notcontains $net.alias -or !(& $any $it.InterfaceType) -or $pf.Protocol -ne $r.protocol `
+      -or !(& $any $af.RemoteAddress) -or !(& $any $af.LocalAddress) -or !(& $any $app.Program) -or ($app.Package -and !(& $any $app.Package)) `
+      -or !(& $any $svc.Service) -or ($pf.LocalPort -and !(& $any $pf.LocalPort)) -or ($pf.IcmpType -and !(& $any $pf.IcmpType))) {
     $problems += "firewall rule $($r.name) is narrower than required" }
-  if ($r.protocol -eq 'TCP' -and ((@($pf.RemotePort) -join ',') -ne '1-21,23-65535')) { $problems += "firewall rule $($r.name) must block every TCP port but 22" }
+  $remote = (@($pf.RemotePort) | Sort-Object) -join ','
+  if ($r.protocol -eq 'TCP' -and $remote -ne '1-21,23-65535') { $problems += "firewall rule $($r.name) must block every TCP port but 22" }
+  if ($r.protocol -ne 'TCP' -and $pf.RemotePort -and $remote -ne 'Any') { $problems += "firewall rule $($r.name) must block every port" }
 }
-if (@(Get-NetFirewallRule -PolicyStore ActiveStore | Where-Object { $_.Enabled -eq 'True' -and $_.Action -eq 'Allow' } | Get-NetFirewallSecurityFilter | Where-Object { $_.OverrideBlockRules }).Count) { $problems += 'an enabled rule overrides Block rules' }
+# One bulk query (per-rule filter lookups are slow on hosts with hundreds of rules).
+$override = @(Get-NetFirewallSecurityFilter -PolicyStore ActiveStore -All | Where-Object { $_.OverrideBlockRules })
+if ($override.Count -and @($override | Get-NetFirewallRule | Where-Object { $_.Enabled -eq 'True' }).Count) { $problems += 'an enabled rule overrides Block rules' }
 if ($problems) { [Console]::Error.WriteLine(($problems -join '; ')); exit 3 }
 '''
 

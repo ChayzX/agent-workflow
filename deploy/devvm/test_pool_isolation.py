@@ -55,8 +55,8 @@ class GuestAddressing(unittest.TestCase):
     def test_preflight_checks_every_condition(self):
         for needle in ("host_ip", "InterfaceDescription", "ms_tcpip6", "Forwarding", "WeakHostSend", "WeakHostReceive",
                        "TcpipNetbiosOptions", "MpsSvc", "PolicyStore ActiveStore", "DisabledInterfaceAliases",
-                       "Get-NetFirewallInterfaceTypeFilter", "LocalAddress", "Program -ne 'Any'", "Service -ne 'Any'",
-                       "1-21,23-65535", "OverrideBlockRules", "exit 3"):
+                       "Get-NetFirewallInterfaceTypeFilter", "LocalAddress", "$app.Program", "$svc.Service",
+                       "1-21,23-65535", "OverrideBlockRules", "-All", "LocalPort", "IcmpType", "Package", "exit 3"):
             self.assertIn(needle, host.PREFLIGHT)
 
 

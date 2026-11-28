@@ -56,8 +56,9 @@ For a shell-free script, save the lease ID before provisioning and call `destroy
   and every rule (as enforced, including Group Policy) are in place, checked on every provision.
 - **Accepted by the operator (2026-11-28): guests on the shared pool segment can reach each other.** Agents are root
   in their guest, so one guest could connect to services another binds, or take another slot's address (pinned host
-  keys turn that into a denial of service, not a takeover). Every guest already holds the same provider credential
-  copies; what is exposed is another lease's work in progress. Per-VM adapters would remove this.
+  keys turn that into a denial of service, not a takeover). Agent guests already hold the same provider credential
+  copies; what is exposed is another lease's work in progress, and gate VMs (untrusted gate code, no credentials)
+  can reach services that agent guests bind. Per-VM adapters would remove this.
 - **Egress: guests reach only the egress proxy, through the controller.** Each lease has one SSH ControlMaster on the
   controller that reverse-forwards the guest's `127.0.0.1:3128` to the proxy (`ssh -R`). It is opened at provision
   and closed at destroy, and every session to the guest multiplexes over it. Guests sshd allows only that one

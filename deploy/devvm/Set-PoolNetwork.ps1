@@ -78,6 +78,7 @@ if ($Remove) {
     if ((Test-Path -LiteralPath $leases) -and (Get-ChildItem -LiteralPath $leases -Directory)) { throw 'Destroy the managed leases first (devvm list / destroy); pool VMs may still be attached.' }
     foreach ($f in $hostJson) { Copy-Item -LiteralPath $f -Destination "$f.bak-$ts" }
     Stop-ScheduledTask -TaskName AIDevVM-Worker -ErrorAction SilentlyContinue
+    try {
     if ($config.pool_net) {
         # Only the adapter this script created and recorded, never any other. The adapter goes first: its rules stay
         # until it is gone, so a failed removal never leaves a live, unfiltered pool adapter.
@@ -86,7 +87,7 @@ if ($Remove) {
         $config.PSObject.Properties.Remove('pool_net'); Save-HostJson
     }
     foreach ($name in $rules.Keys) { Get-NetFirewallRule -Name $name -ErrorAction SilentlyContinue | Remove-NetFirewallRule }
-    Start-ScheduledTask -TaskName AIDevVM-Worker -ErrorAction SilentlyContinue
+    } finally { Start-ScheduledTask -TaskName AIDevVM-Worker -ErrorAction SilentlyContinue }
     Write-Output 'Pool network removed. host.py now refuses to start VMs until it is set up again.'
     return
 }
@@ -163,7 +164,10 @@ Save-HostJson
 $newKeys | Set-Content -LiteralPath $keys -Encoding ASCII
 Move-Item -LiteralPath $tempSsh -Destination $sshConfig -Force
 Set-NetFirewallRule -Name 'AIDevVM-Chasebot-SSH' -RemoteAddress $ControllerAddress
-Restart-Service sshd
+# Restart whichever listener serves port 2224: the Windows service, or Install-Windows.ps1's startup-task fallback.
+$sshTask = Get-ScheduledTask -TaskName 'AIDevVM-OpenSSH' -ErrorAction SilentlyContinue
+if ((Get-Service sshd).Status -eq 'Running' -or !$sshTask -or $sshTask.State -eq 'Disabled') { Restart-Service sshd }
+else { Stop-ScheduledTask -TaskName 'AIDevVM-OpenSSH'; Start-ScheduledTask -TaskName 'AIDevVM-OpenSSH' }
 Stop-ScheduledTask -TaskName AIDevVM-Worker -ErrorAction SilentlyContinue
 Start-ScheduledTask -TaskName AIDevVM-Worker
 
