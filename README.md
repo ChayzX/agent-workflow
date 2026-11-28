@@ -128,6 +128,7 @@ orchestrator doctor
 | `pause`, `resume`, `stop` | Project control (queued to the supervisor) |
 | `unblock ITEM --note TEXT` | Return a wrongly blocked work item to ready, with guidance the next agent sees (audited) |
 | `cancel ITEM --note TEXT` | Descope a work item (operator decision, audited; local equivalent of closing its issue as not planned) |
+| `ack WAIT_ID` | Acknowledge something waiting on you: stops its message/call escalation (nothing else changes) |
 | `approvals [approve\|deny ID]` | Operator authorizations (spending, re-auth, human review, deploys…) |
 | `release [--out DIR]` | Verified release ZIP location / export |
 | `run` / `daemon` | Foreground supervisor + dashboard (systemd runs `daemon`) |

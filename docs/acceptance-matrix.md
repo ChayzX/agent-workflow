@@ -111,6 +111,17 @@ An independent reviewer agent ran several rounds:
 | Warm pool only while work is runnable; adopted by the next item | `a warm spare ...` | ✅ test |
 | Real host: firewall refusals, renew, image build, agents end to end | `egress_acceptance.py`, operator runs | ⏳ unverified |
 
+## Operator notifications (0.1.2, `test/notify.test.ts`, fake notifier, manual clock)
+| Requirement | Evidence | Status |
+|---|---|---|
+| Message after 5 min, one short call after 15 min for blocking waits; answering stops it | `message after 5 min ...` | ✅ test |
+| Quiet hours; held message at 07:00, call ≥ 07:15 and ≥ 15 min after the message | `quiet hours ...` | ✅ test |
+| `ack` stops escalation for one wait; batching | `an ack stops ...` | ✅ test |
+| Informational waits never call; backend outages reported and resolved | `informational waits ...` | ✅ test |
+| Daily cap, call reserve, rollover, restart mid-count, no duplicates | `quotas ...`, `timers are durable ...` | ✅ test |
+| Dashboard renders every view without errors (fixes a 0.1.x table bug) | headless Chromium run, 2026-11-28 | ✅ manual |
+| Test message and call reach the phone via agentring from Chasebot | needs the agentring interface | ⏳ unverified |
+
 ## Not yet verified
 - A re-run of the operator procedure on the fixed build: install, units, and GitHub mode including a red-CI PR and a
   published release (#46).

@@ -73,6 +73,14 @@ export interface Config {
     cacheDir: string | null;         // cache for plain-HTTP Debian package downloads (null = <home>/egress-cache)
     cacheMaxMb: number;
   };
+  /** Operator notifications (Task 3). The channel is agentring once its interface is known; until then 'none'. */
+  notify: {
+    backend: 'none' | 'fake';
+    timezone: string; quietStart: string; quietEnd: string; callNotBefore: string;
+    messageAfterMin: number; callAfterMin: number; minCallGapMin: number;
+    messagesPerDay: number; messageSoftCapPct: number;
+    callMinutesPerMonth: number; callReserveMin: number; maxCallSeconds: number; callRoundSec: number;
+  };
   dashboard: { host: string; port: number; tokenHash: string | null; sessionHours: number; trustProxy?: boolean };
   logging: { level: 'debug' | 'info' | 'warn' | 'error'; maxBytes: number; keep: number };
 }
@@ -141,6 +149,11 @@ export function defaultConfig(home = defaultHome()): Config {
       ],
       denyHosts: [], allowPorts: [443, 80], allowClients: [], cacheDir: null, cacheMaxMb: 4096,
     },
+    notify: {
+      backend: 'none', timezone: 'America/Chicago', quietStart: '23:00', quietEnd: '07:00', callNotBefore: '07:15',
+      messageAfterMin: 5, callAfterMin: 15, minCallGapMin: 15, messagesPerDay: 100, messageSoftCapPct: 80,
+      callMinutesPerMonth: 10, callReserveMin: 2, maxCallSeconds: 45, callRoundSec: 60,
+    },
     dashboard: { host: '127.0.0.1', port: 7420, tokenHash: null, sessionHours: 12 },
     logging: { level: 'info', maxBytes: 10 * 1024 * 1024, keep: 5 },
   };
@@ -204,6 +217,14 @@ export function validateConfig(cfg: Config): void {
   }
   if (!Number.isInteger(cfg.vm.warmPool) || cfg.vm.warmPool < 0) errs.push('vm.warmPool must be an integer >= 0');
   pos(cfg.vm.maxLeases, 'vm.maxLeases');
+  const n = cfg.notify;
+  if (!['none', 'fake'].includes(n.backend)) errs.push('notify.backend must be "none" (or "fake" for tests) until the agentring channel is added');
+  try { new Intl.DateTimeFormat('en-US', { timeZone: n.timezone }); } catch { errs.push(`notify.timezone ${n.timezone} is not a valid IANA time zone`); }
+  for (const k of ['quietStart', 'quietEnd', 'callNotBefore'] as const) if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(n[k])) errs.push(`notify.${k} must be HH:MM`);
+  for (const k of ['messageAfterMin', 'callAfterMin', 'messagesPerDay', 'callMinutesPerMonth', 'maxCallSeconds', 'callRoundSec'] as const) pos(n[k], `notify.${k}`);
+  if (n.callAfterMin < n.messageAfterMin) errs.push('notify.callAfterMin must be >= notify.messageAfterMin');
+  if (!(n.messageSoftCapPct > 0 && n.messageSoftCapPct <= 100)) errs.push('notify.messageSoftCapPct must be in 1..100');
+  if (n.callReserveMin < 0 || n.minCallGapMin < 0) errs.push('notify.callReserveMin and notify.minCallGapMin must be >= 0');
   // Lease sizes: sane bounds here; the Windows worker enforces its own configured per-lease ranges (host.json).
   for (const [n, z] of Object.entries({ gate: cfg.vm.gate, agent: cfg.vm.agent, review: cfg.vm.review })) {
     if (!(Number.isInteger(z.cpus) && z.cpus >= 1 && z.cpus <= 32)) errs.push(`vm.${n}.cpus must be an integer in 1..32`);
