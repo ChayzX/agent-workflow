@@ -9,6 +9,7 @@
   "bin": { "orchestrator": "bin/orchestrator" },
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/copy-assets.mjs",
+    "test:devvm": "python3 -m unittest discover -s deploy/devvm -p 'test_*.py'",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "npm run build && node --disable-warning=ExperimentalWarning --test --test-concurrency=4 'dist/test/**/*.test.js'",
     "lint": "tsc -p tsconfig.json --noEmit --noUnusedLocals --noUnusedParameters",
