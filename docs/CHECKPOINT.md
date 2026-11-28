@@ -12,8 +12,8 @@ overnight work is done. The morning checklist is `docs/MORNING.md` on branch `cl
 | 1. devvm backend onto 0.1.1 | `claude/devvm-backend`, PR #65 | **Merged** 837fe1e after 3 review rounds (APPROVE at 90bc9e3). Low follow-ups carried into Task 2: re-check `--status-file` support on unblock; allow-marker window only for >4000-char lines; "ssh 0 but no status" = gate error. Hardware checks pending (operator). |
 | 2. agent sessions in VMs | PR #66 | **Merged** 080e819 after 3 review rounds (APPROVE at f7be2b1). Real-host checks pending (operator). |
 | 3. notifications / agentring | PR #67 | **Merged** a93c54e after 3 review rounds (APPROVE at f35034a). Channel waits for the agentring answer. |
-| 4. release 0.1.2 | `claude/release-0.1.2-pr`, PR #68 | ZIP sha256 cefa444d…, clean-room verified; under independent review. No GitHub Release without approval. |
-| Morning checklist | `docs/MORNING.md` on this branch | Draft written; finalize at the end. |
+| 4. release 0.1.2 | PR #68 | **Merged** fee706e (APPROVE at 45aaf63). ZIP sha256 41c533ab27931d1748c150c253ae9b5eaf0987db19ac6550688fa64008dc4324. Not published (needs approval). |
+| Morning checklist | `docs/MORNING.md` on this branch | Final. Hardware checks tracked in issue #69. Overnight auto-resume task deleted. |
 
 Key facts found tonight:
 - Smoke gate 1: a fresh netns `/proc/net/route` is empty on current kernels (no header), so "1 line" is wrong.

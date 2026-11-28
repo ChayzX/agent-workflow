@@ -10,7 +10,7 @@ unblocks. Values in `<angle brackets>` are yours (LAN addresses, account names):
 | 1. devvm VM backend on 0.1.1 | Merged (PR #65) after 3 independent review rounds |
 | 2. Agent sessions in VMs | Merged (PR #66) after 3 review rounds |
 | 3. Notifications/escalation + dashboard fix | Merged (PR #67) after 3 review rounds. The phone channel waits for your agentring answer (A1). |
-| 4. Release 0.1.2 | PR #68: verified ZIP in `release/` (see CHECKPOINT for merge state). A GitHub Release waits for your approval (A8). |
+| 4. Release 0.1.2 | Merged (PR #68). `release/agent-workflow-orchestrator-0.1.2.zip`, sha256 `41c533ab…`, clean-room verified. A GitHub Release waits for your approval (A8). |
 
 Also found and fixed: every dashboard table had crashed at render time since 0.1.0.
 
@@ -66,6 +66,10 @@ Nothing hardware-related is verified until you run part C. Code is tested only a
    Chasebot account name and home path in its public history. The current code has none of them. Removing them from
    history needs a force-push rewrite, which is destructive. Say "rewrite it" if you want that; otherwise I leave it.
 8. **GitHub Release 0.1.2** (decision only). Say "publish 0.1.2" after part C passes. Publishing is gated on you.
+9. **Dashboard over Tailscale** (decision only). `sudo tailscale serve --bg 7420` on Chasebot publishes the
+   dashboard to your tailnet only, at `https://chasebot.<tailnet>.ts.net`, with no SSH tunnel. Do not use Funnel.
+   If sign-in fails with 403 behind it, the dashboard's same-origin check needs a small `dashboard.allowedOrigins`
+   setting; say "add allowedOrigins" and I'll add it as a reviewed PR.
 
 ## B. Logins and setup on Chasebot (about 20 minutes; run as the orchestrator's service account)
 
