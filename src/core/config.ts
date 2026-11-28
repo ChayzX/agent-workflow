@@ -73,9 +73,9 @@ export interface Config {
     cacheDir: string | null;         // cache for plain-HTTP Debian package downloads (null = <home>/egress-cache)
     cacheMaxMb: number;
   };
-  /** Operator notifications (Task 3). The channel is agentring once its interface is known; until then 'none'. */
+  /** Operator notifications. 'agentring' delivers to the operator's phone (messages and capped calls). */
   notify: {
-    backend: 'none' | 'fake';
+    backend: 'none' | 'fake' | 'agentring';
     timezone: string; quietStart: string; quietEnd: string; callNotBefore: string;
     messageAfterMin: number; callAfterMin: number; minCallGapMin: number;
     messagesPerDay: number; messageSoftCapPct: number;
@@ -218,7 +218,7 @@ export function validateConfig(cfg: Config): void {
   if (!Number.isInteger(cfg.vm.warmPool) || cfg.vm.warmPool < 0) errs.push('vm.warmPool must be an integer >= 0');
   pos(cfg.vm.maxLeases, 'vm.maxLeases');
   const n = cfg.notify;
-  if (!['none', 'fake'].includes(n.backend)) errs.push('notify.backend must be "none" (or "fake" for tests) until the agentring channel is added');
+  if (!['none', 'fake', 'agentring'].includes(n.backend)) errs.push('notify.backend must be "none", "agentring" (or "fake" for tests)');
   try { new Intl.DateTimeFormat('en-US', { timeZone: n.timezone }); } catch { errs.push(`notify.timezone ${n.timezone} is not a valid IANA time zone`); }
   for (const k of ['quietStart', 'quietEnd', 'callNotBefore'] as const) if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(n[k])) errs.push(`notify.${k} must be HH:MM`);
   for (const k of ['messageAfterMin', 'callAfterMin', 'messagesPerDay', 'callMinutesPerMonth', 'maxCallSeconds', 'callRoundSec'] as const) pos(n[k], `notify.${k}`);

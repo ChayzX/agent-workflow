@@ -119,6 +119,16 @@ Settings (`notify` in `config.json`): `backend`, `timezone`, `quietStart`, `quie
 `messageAfterMin`, `callAfterMin`, `minCallGapMin`, `messagesPerDay`, `messageSoftCapPct`, `callMinutesPerMonth`,
 `callReserveMin`, `maxCallSeconds`, `callRoundSec`.
 
-**Channel status:** the delivery channel will be agentring, from Chasebot. Its interface is not known yet, so
-`notify.backend` is `none`: waits, timers and quotas are tracked and shown, but nothing reaches the phone until the
-agentring channel is added (see `docs/MORNING.md`).
+**Channel: AgentRing.** Set `notify.backend` to `agentring` and place an owner-only (mode 600)
+`$ORCH_HOME/secrets/agentring.env` containing `export AGENTRING_API_KEY=...`. The orchestrator talks to the hosted MCP
+server at `https://agentring.io/mcp` directly (no extra dependency). The key never goes into a VM.
+- **Messages** use AgentRing's `send_message`. A send that may have arrived but was not confirmed is recorded as
+  `unknown`: it counts against the daily cap and is never retried, so you never get it twice.
+- **Calls** use AgentRing's `call` tool. It has no duration limit, so the orchestrator aborts the request at
+  `notify.maxCallSeconds` (default 45). **Aborting may not hang up the phone call itself.** Every call that was sent is
+  billed at the full cap (rounded up by `callRoundSec`), whether it was answered, cut off, or ended in an error, and it
+  is never retried. The monthly reserve check uses that cost before placing a call.
+- **Check the channel:** `orchestrator notify-test` sends one message; `orchestrator notify-test --call` places one
+  short call (refused below the reserve). Both are recorded and counted like any other notification.
+
+With `notify.backend` set to `none`, waits, timers and quotas are tracked and shown, but nothing is delivered.

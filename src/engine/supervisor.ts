@@ -18,6 +18,7 @@ import { schemaFor } from './schemas.js';
 import { Workflow } from './workflow.js';
 import { gateBackendSelfCheck } from './gate-backend.js';
 import { Escalation, FakeNotifier, NullNotifier, type Notifier } from '../notify/escalation.js';
+import { AgentRingNotifier } from '../notify/agentring.js';
 import { checkDevVmExecutable } from '../vm/devvm.js';
 import { credentialFiles, VmCredentialError, VmPool, VmSecretError, VmWaitError, VM_EXIT_LOST, type LeaseRow } from '../vm/pool.js';
 
@@ -49,7 +50,7 @@ export class Supervisor {
   constructor(private ctx: Ctx, private opts: SupervisorOptions = {}) {
     this.workflow = new Workflow(ctx, () => this.wake());
     this.vmPool = new VmPool(ctx);
-    this.escalation = new Escalation(ctx, opts.notifier ?? (ctx.cfg.notify.backend === 'fake' ? new FakeNotifier() : new NullNotifier()));
+    this.escalation = new Escalation(ctx, opts.notifier ?? (ctx.cfg.notify.backend === 'fake' ? new FakeNotifier() : ctx.cfg.notify.backend === 'agentring' ? new AgentRingNotifier(ctx.paths.home) : new NullNotifier()));
     this.lockPath = join(ctx.paths.home, 'supervisor.lock');
   }
 

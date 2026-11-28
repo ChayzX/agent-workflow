@@ -4,14 +4,16 @@
 // cancelled, the backend recovers, or the operator acknowledges it (`orchestrator ack <id>` or the dashboard).
 // Quiet hours hold messages until they end and calls until notify.callNotBefore. Message and call-minute quotas are
 // tracked durably per calendar day / month (in notify.timezone). Timers and usage live in SQLite: a restart neither
-// loses nor duplicates them. The delivery channel is a Notifier (agentring once its interface is known; a fake in tests).
+// loses nor duplicates them. The delivery channel is a Notifier (AgentRing, none, or a fake in tests).
 import type { Ctx } from '../engine/ctx.js';
 
 export interface Notifier {
   readonly name: string;
-  sendMessage(text: string): Promise<{ ok: boolean; error?: string }>;
-  /** Place a short call. Returns the billed duration in seconds when the channel reports it. */
-  placeCall(text: string, maxSeconds: number): Promise<{ ok: boolean; seconds?: number; error?: string }>;
+  /** `uncertain`: the send may have reached the phone; counted as sent and never retried. */
+  sendMessage(text: string): Promise<{ ok: boolean; error?: string; uncertain?: boolean }>;
+  /** Place a short call. Returns the billed duration in seconds when the channel reports it. `uncertain`: the call
+   *  may have rung; it is billed at the maximum cost and never retried. */
+  placeCall(text: string, maxSeconds: number): Promise<{ ok: boolean; seconds?: number; error?: string; uncertain?: boolean }>;
 }
 
 /** Channel used until agentring is configured: nothing is delivered, everything is recorded as not sent. */
@@ -251,16 +253,42 @@ export class Escalation {
     if (!followUp) for (const id of ids) this.ctx.db.run("UPDATE waits SET message_status='sending', message_at=? WHERE id=?", this.ctx.clock.now(), id);
     const r = await this.safely(() => this.notifier.sendMessage(text));
     const now = this.ctx.clock.now();
-    this.ctx.db.run('UPDATE notifications SET status=?, detail=COALESCE(?, detail) WHERE id=?', r.ok ? 'sent' : 'failed', r.error ?? null, nid);
+    const status = r.ok ? 'sent' : r.uncertain ? 'unknown' : 'failed';
+    this.ctx.db.run('UPDATE notifications SET status=?, detail=COALESCE(?, detail) WHERE id=?', status, r.error ?? null, nid);
     if (!followUp) {
-      for (const id of ids) this.ctx.db.run('UPDATE waits SET message_status=?, message_at=?, message_attempts=message_attempts+1 WHERE id=?', r.ok ? 'sent' : 'failed', now, id);
-      if (!r.ok) for (const w of this.ctx.db.all<WaitRow>(`SELECT * FROM waits WHERE id IN (${ids.map(() => '?').join(',')}) AND message_attempts >= 3`, ...ids)) {
+      for (const id of ids) this.ctx.db.run('UPDATE waits SET message_status=?, message_at=?, message_attempts=message_attempts+1 WHERE id=?', status, now, id);
+      if (!r.ok && !r.uncertain) for (const w of this.ctx.db.all<WaitRow>(`SELECT * FROM waits WHERE id IN (${ids.map(() => '?').join(',')}) AND message_attempts >= 3`, ...ids)) {
         this.ctx.events.emit('notify.escalation_failed', `could not message the operator after 3 attempts${w.call_eligible && w.blocking ? '; escalating to a call' : ''}: ${w.title.slice(0, 160)}`, { level: 'error', data: { wait: w.id } });
         this.ctx.events.audit('supervisor', 'notify.escalation_failed', { projectId: w.project_id, target: w.id });
       }
     }
     this.ctx.events.emit(r.ok ? 'notify.message_sent' : 'notify.message_failed', `${r.ok ? 'message sent' : 'message FAILED'} via ${this.notifier.name}: ${ids.length} wait(s)${r.error ? ` (${r.error})` : ''}`, { level: r.ok ? 'info' : 'warn', data: { waits: ids } });
     this.ctx.events.audit('supervisor', 'notify.message', { detail: { waits: ids, ok: r.ok, channel: this.notifier.name } });
+  }
+
+  /** Operator-requested channel check: one message or one short call, recorded and counted against the quotas like
+   *  any other notification. A call is refused when it would breach the monthly reserve. */
+  async test(kind: 'message' | 'call'): Promise<{ ok: boolean; detail: string }> {
+    const now = this.ctx.clock.now(); const u = this.usage(now);
+    if (kind === 'message') {
+      if (u.messagesToday >= this.cfg.messagesPerDay) return { ok: false, detail: `refused: daily message quota used (${u.messagesToday}/${this.cfg.messagesPerDay})` };
+      const nid = this.record('message', [], 'sending', 'operator test message');
+      const r = await this.safely(() => this.notifier.sendMessage('[orchestrator] Test message: notifications from the control plane reach this phone. No action needed.'));
+      const status = r.ok ? 'sent' : r.uncertain ? 'unknown' : 'failed';
+      this.ctx.db.run('UPDATE notifications SET status=?, detail=COALESCE(?, detail) WHERE id=?', status, r.error ?? null, nid);
+      this.ctx.events.audit('cli', 'notify.test_message', { detail: { status, channel: this.notifier.name } });
+      return { ok: r.ok, detail: `message ${status} via ${this.notifier.name}${r.error ? ` (${r.error})` : ''}` };
+    }
+    if (u.callMinutesLeft - this.callCostMin() < this.cfg.callReserveMin) return { ok: false, detail: `refused: ${u.callMinutesLeft} call-minutes left, a call costs up to ${this.callCostMin()}, reserve ${this.cfg.callReserveMin}` };
+    const maxBilled = this.callCostMin() * 60;
+    const nid = this.record('call', [], 'sending', 'operator test call', maxBilled);
+    const r = await this.safely(() => this.notifier.placeCall('Orchestrator test call: notifications work. No action needed; you can hang up.', this.cfg.maxCallSeconds));
+    const reported = Math.min(r.seconds ?? this.cfg.maxCallSeconds, this.cfg.maxCallSeconds);
+    const seconds = r.ok ? Math.ceil(reported / this.cfg.callRoundSec) * this.cfg.callRoundSec : r.uncertain ? maxBilled : 0;
+    const status = r.ok ? 'sent' : r.uncertain ? 'unknown' : 'failed';
+    this.ctx.db.run('UPDATE notifications SET status=?, billed_seconds=?, detail=COALESCE(?, detail) WHERE id=?', status, seconds, r.error ?? null, nid);
+    this.ctx.events.audit('cli', 'notify.test_call', { detail: { status, seconds, channel: this.notifier.name } });
+    return { ok: r.ok, detail: `call ${status} via ${this.notifier.name}, ${seconds}s billed${r.error ? ` (${r.error})` : ''}` };
   }
 
   /** One short call covers every blocking wait due now. */
@@ -273,9 +301,11 @@ export class Escalation {
     for (const id of ids) this.ctx.db.run("UPDATE waits SET call_status='sending' WHERE id=?", id);
     const r = await this.safely(() => this.notifier.placeCall(text, this.cfg.maxCallSeconds));
     const reported = Math.min(r.seconds ?? this.cfg.maxCallSeconds, this.cfg.maxCallSeconds);
-    const seconds = r.ok ? Math.ceil(reported / this.cfg.callRoundSec) * this.cfg.callRoundSec : 0;
-    this.ctx.db.run('UPDATE notifications SET status=?, billed_seconds=?, detail=COALESCE(?, detail) WHERE id=?', r.ok ? 'sent' : 'failed', seconds, r.error ?? null, nid);
-    for (const id of ids) this.ctx.db.run('UPDATE waits SET call_status=?, call_at=? WHERE id=?', r.ok ? 'sent' : 'failed', this.ctx.clock.now(), id);
+    // A call that may have rung (cut off at the cap, or an unknown outcome) costs the maximum, never 0.
+    const seconds = r.ok ? Math.ceil(reported / this.cfg.callRoundSec) * this.cfg.callRoundSec : r.uncertain ? maxBilled : 0;
+    const status = r.ok ? 'sent' : r.uncertain ? 'unknown' : 'failed';
+    this.ctx.db.run('UPDATE notifications SET status=?, billed_seconds=?, detail=COALESCE(?, detail) WHERE id=?', status, seconds, r.error ?? null, nid);
+    for (const id of ids) this.ctx.db.run('UPDATE waits SET call_status=?, call_at=? WHERE id=?', status, this.ctx.clock.now(), id);
     this.ctx.events.emit(r.ok ? 'notify.call_placed' : 'notify.call_failed', `${r.ok ? `call placed (${seconds}s billed)` : 'call FAILED'} via ${this.notifier.name}: ${ids.length} wait(s)${r.error ? ` (${r.error})` : ''}`, { level: r.ok ? 'info' : 'warn', data: { waits: ids } });
     this.ctx.events.audit('supervisor', 'notify.call', { detail: { waits: ids, ok: r.ok, seconds } });
   }
