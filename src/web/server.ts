@@ -9,6 +9,7 @@ import { json } from '../core/db.js';
 import { randomToken, sha256 } from '../core/ids.js';
 import type { Ctx } from '../engine/ctx.js';
 import { Store } from '../engine/store.js';
+import { Escalation, NullNotifier } from '../notify/escalation.js';
 import { createProject, issueCommand } from '../app.js';
 
 const UI_DIR = join(dirname(fileURLToPath(import.meta.url)), 'ui');
@@ -161,6 +162,20 @@ export class Dashboard {
     m = /^\/api\/approvals\/(appr_[a-z0-9]+)\/(approve|deny)$/.exec(path);
     if (m && method === 'POST') {
       try { return this.send(res, 200, this.ctx.policy.decide(m[1]!, m[2] === 'approve', actor)); } catch (e) { return this.send(res, 409, { error: (e as Error).message }); }
+    }
+    if (path === '/api/notifications' && method === 'GET') {
+      const esc = new Escalation(this.ctx, new NullNotifier());
+      return this.send(res, 200, {
+        usage: esc.usage(), backend: this.ctx.cfg.notify.backend,
+        waits: this.ctx.db.all('SELECT * FROM waits ORDER BY (resolved_at IS NULL) DESC, opened_at DESC LIMIT 100'),
+        notifications: this.ctx.db.all('SELECT id, ts, channel, wait_ids, status, detail, billed_seconds FROM notifications ORDER BY id DESC LIMIT 100'),
+      });
+    }
+    m = /^\/api\/waits\/(wait_[A-Za-z0-9_]+)\/ack$/.exec(path);
+    if (m && method === 'POST') {
+      if (!this.ctx.db.get('SELECT 1 FROM waits WHERE id=?', m[1]!)) return this.send(res, 404, { error: 'not found' });
+      issueCommand(this.ctx, 'ack', null, { id: m[1] }, actor);
+      return this.send(res, 202, { queued: 'ack' });
     }
     if (path === '/api/config/concurrency' && method === 'POST') {
       const b = await this.body(req);

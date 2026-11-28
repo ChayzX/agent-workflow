@@ -418,3 +418,35 @@ test('review#66 r2: a failed implementer run keeps its partial edits in the VM f
     pool.release(l.id);
   } finally { h.cleanup(); }
 });
+
+test('review#67 7: an outage announced before a restart is resolved once the host answers again', async () => {
+  const fake = installFake();
+  const h = vmHarness(fake);
+  try {
+    h.ctx.events.emit('vm.unavailable', 'agent work is waiting for the VM host: PC asleep', { level: 'warn' });
+    await h.sup.vmPool.recover(); // fresh process: the in-memory hold is gone, the outage is not
+    await h.sup.vmPool.reconcile({ runnableWork: false });
+    const last = h.ctx.db.get<{ type: string }>("SELECT type FROM events WHERE type IN ('vm.unavailable','vm.available') ORDER BY id DESC LIMIT 1");
+    assert.equal(last?.type, 'vm.available');
+  } finally { h.cleanup(); }
+});
+
+test('review#67 r2: a reachable but full host is one outage until a VM is provisioned (no flapping)', async () => {
+  const fake = installFake();
+  fake.setMode({ mode: 'full' });
+  const h = vmHarness(fake);
+  try {
+    const pool = h.sup.vmPool;
+    for (let i = 0; i < 30; i++) {
+      await pool.reconcile({ runnableWork: false });
+      await pool.provision('work', null, null).catch(() => undefined);
+      h.clock.advance(61_000);
+    }
+    const n = (t: string) => h.ctx.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM events WHERE type=?', t)!.n;
+    assert.equal(n('vm.unavailable'), 1);
+    assert.equal(n('vm.available'), 0);
+    fake.setMode({ mode: 'ok' });
+    await pool.provision('work', null, null);
+    assert.equal(n('vm.available'), 1, 'recovery is announced once a VM is actually provisioned');
+  } finally { h.cleanup(); }
+});

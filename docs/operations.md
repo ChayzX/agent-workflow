@@ -90,3 +90,35 @@ orchestrator doctor                      # checks both copies, the VM backend an
 - `orchestrator status` lists the agent VMs and says when work is waiting for the VM host.
 - Gaming: `devvm pause` closes admission; work queues durably and resumes after `devvm resume`.
 - A missing or unsafe credential copy raises a `provider_reauthentication` approval naming the file.
+
+## Notifications and escalation (waits on the operator)
+
+Anything that needs you is a **wait**: a pending approval (including `human_review_required` and
+`provider_reauthentication`), a blocked work item or project, a project that completed/stopped and needs the next step,
+or the sandbox/VM backend being unavailable (including the gaming PC not waking).
+
+| After | What happens (unless the wait is answered or acknowledged first) |
+|---|---|
+| 5 min | One phone message. Waits due at the same moment are batched into one message. |
+| 15 min | One short call, only for **blocking** waits (approvals, blocked items/projects); one call covers every blocking wait due at that moment. Never for informational ones. If the message could not be sent after 3 attempts, the call still goes out and an `escalation_failed` event is logged. |
+
+- **Answered** = the approval is decided, the item/project is unblocked or cancelled, the backend recovers, or you
+  acknowledge it with `orchestrator ack <wait-id>` (ids are in each message, in `orchestrator status` and on the
+  dashboard's *Waiting on you* page). An ack stops escalation for that wait only; it changes nothing else.
+- **Quiet hours** 23:00–07:00 `America/Chicago`: no messages or calls. Held messages go out at 07:00; held calls no
+  earlier than 07:15 and never sooner than 15 minutes after the message.
+- **Quotas** (configurable, because plans change): 100 messages/day and 10 call-minutes/month. Above 80% of the daily
+  cap only blocking waits are messaged; at the cap nothing more is sent that day. When fewer than 2 call-minutes remain
+  this month after the next call's maximum cost, calls stop and one message lists the waits and says calls are paused for quota. A wait held back by the daily cap is messaged again the next day. Usage is in SQLite per local
+  calendar day/month and shown in `status` and on the dashboard.
+- Timers and usage are durable: a restart neither loses nor repeats a notification (a send in flight at a crash is
+  counted as sent).
+- Agents inside VMs never contact the channel; their questions go to the orchestrator's message bus, which escalates.
+
+Settings (`notify` in `config.json`): `backend`, `timezone`, `quietStart`, `quietEnd`, `callNotBefore`,
+`messageAfterMin`, `callAfterMin`, `minCallGapMin`, `messagesPerDay`, `messageSoftCapPct`, `callMinutesPerMonth`,
+`callReserveMin`, `maxCallSeconds`, `callRoundSec`.
+
+**Channel status:** the delivery channel will be agentring, from Chasebot. Its interface is not known yet, so
+`notify.backend` is `none`: waits, timers and quotas are tracked and shown, but nothing reaches the phone until the
+agentring channel is added (see `docs/MORNING.md`).
