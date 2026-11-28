@@ -95,7 +95,8 @@ export async function devvm(executable: string, args: string[], opts: { stdin?: 
   const problem = checkDevVmExecutable(executable);
   if (problem) return { exitCode: null, signal: null, stdout: '', stderr: '', timedOut: false, aborted: false, spawnError: problem, durationMs: 0, unavailable: true };
   const r = await runProcess(resolveDevVm(executable), args, { cwd: opts.cwd ?? tmpdir(), env: devvmEnv(), stdin: opts.stdin, timeoutMs: opts.timeoutMs, signal: opts.signal, onLine: opts.onLine, onSpawn: opts.onSpawn, maxCaptureBytes: opts.maxCaptureBytes ?? 2 * 1024 * 1024, killGraceMs: DEVVM_KILL_GRACE_MS });
-  const unavailable = !!r.spawnError || r.exitCode === EX_UNAVAILABLE || r.exitCode === EX_SSH;
+  // A local spawn failure caused by our own arguments (E2BIG) is a bug to report, not a VM host outage.
+  const unavailable = (!!r.spawnError && !/E2BIG/.test(r.spawnError)) || r.exitCode === EX_UNAVAILABLE || r.exitCode === EX_SSH;
   return { ...r, unavailable };
 }
 
@@ -148,6 +149,7 @@ export async function runVmCommand(executable: string, prepared: PreparedSource,
     const r = await devvm(executable, args, { stdin: createReadStream(prepared.archive), timeoutMs: budgetMs });
     if (existsSync(statusFile)) {
       const status = readFileSync(statusFile, 'utf8').trim();
+      if (status === 'nostatus') return { ...r, exitCode: null, unavailable: false, sandbox, spawnError: 'the VM ran the command but could not record its status (is vm.gate.diskGib large enough?)' };
       const setup = /^setup:(\d+)$/.exec(status);
       // The guest could not unpack or prepare the source (e.g. the disk is too small): a gate error, not an outage.
       if (setup) return { ...r, exitCode: null, unavailable: false, sandbox, spawnError: `the VM could not prepare the source for this command (setup step exited ${setup[1]}; is vm.gate.diskGib large enough?)` };
