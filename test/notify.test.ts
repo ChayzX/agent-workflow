@@ -33,8 +33,8 @@ test('escalation: message after 5 min, one short call after 15 min, nothing more
     assert.match(fake.messages[0]!, /orchestrator ack wait_approval_/);
     await at(h, esc, chicago(12, 14));
     assert.equal(fake.calls.length, 0, 'not before 15 minutes');
-    await at(h, esc, chicago(12, 20));
-    assert.equal(fake.calls.length, 1);
+    await at(h, esc, chicago(12, 15));
+    assert.equal(fake.calls.length, 1, 'the call goes out at exactly 15 minutes');
     assert.ok(fake.calls[0]!.maxSeconds <= 45 && fake.calls[0]!.text.length < 160, 'calls are short');
     for (let m = 21; m < 120; m += 7) await at(h, esc, chicago(12, m));
     assert.equal(fake.messages.length, 1, 'at most one message per wait');
@@ -64,15 +64,15 @@ test('escalation: quiet hours hold messages until 07:00 and calls until 07:15 (>
     await at(h, esc, chicago(7, 15, 29));
     assert.equal(fake.calls.length, 1, 'call at 07:15: 15 minutes after the message');
   } finally { h.cleanup(); }
-  // Message at 07:05 → the call waits for message + 15 min (07:20), not just 07:15.
-  const s2 = setup(chicago(7, 0, 29));
+  // A held message at 07:00 with calls allowed from 07:05: the call still waits 15 minutes after that message.
+  const s2 = setup(chicago(6, 30, 29), (c) => { c.notify.callNotBefore = '07:05'; });
   try {
     approval(s2.h);
-    await at(s2.h, s2.esc, chicago(7, 5, 29));
+    await at(s2.h, s2.esc, chicago(7, 0, 29));
     assert.equal(s2.fake.messages.length, 1);
-    await at(s2.h, s2.esc, chicago(7, 16, 29));
-    assert.equal(s2.fake.calls.length, 0);
-    await at(s2.h, s2.esc, chicago(7, 20, 29));
+    await at(s2.h, s2.esc, chicago(7, 10, 29));
+    assert.equal(s2.fake.calls.length, 0, 'not sooner than 15 minutes after a held message');
+    await at(s2.h, s2.esc, chicago(7, 15, 29));
     assert.equal(s2.fake.calls.length, 1);
   } finally { s2.h.cleanup(); }
 });
@@ -88,8 +88,9 @@ test('escalation: an ack stops escalation for that wait only; batching puts simu
     assert.equal(esc.ack(first.id, 'cli'), 'ok');
     assert.equal(esc.ack(first.id, 'cli'), 'already answered');
     await at(h, esc, chicago(10, 30));
-    assert.equal(fake.calls.length, 2, 'the acked wait is not called; the others are');
-    assert.ok(!fake.calls.some((c) => c.text.includes('PR #1 ')), 'no call for the acked wait');
+    assert.equal(fake.calls.length, 1, 'one call covers every wait due at the same time');
+    assert.match(fake.calls[0]!.text, /2 things are waiting/, 'the acked wait is not part of it');
+    assert.ok(h.ctx.db.get("SELECT 1 FROM waits WHERE id=? AND call_status IS NULL", first.id));
     assert.ok(h.ctx.db.get("SELECT 1 FROM audit_log WHERE action='notify.ack'"));
   } finally { h.cleanup(); }
 });
@@ -127,22 +128,16 @@ test('quotas: daily message cap (soft cap sends only blocking), monthly call res
     assert.equal(fake.messages.length, 1);
     assert.doesNotMatch(fake.messages[0]!, /project quiet/, 'near the cap only blocking waits are sent');
     assert.ok(h.ctx.db.get("SELECT 1 FROM waits WHERE kind='project_done' AND message_status='suppressed_quota'"));
-    // First call uses 1 minute (rounded up): 3 - 1 = 2 left = the reserve → the next call is replaced by a message.
+    // With 3 call-minutes, a 2-minute reserve and calls costing at most 1 minute: one call fits (3-1 >= 2), then calls pause.
     await at(h, fresh, chicago(8, 21));
     assert.equal(fake.calls.length, 1);
     assert.equal(fresh.usage().callMinutesLeft, 2);
-    assert.equal(fresh.usage().callsPaused, false);
-    approval(h, 2);
-    await at(h, fresh, chicago(9, 0));
-    await at(h, fresh, chicago(9, 20));
-    // 2 left is not below the 2-minute reserve: second call goes out, leaving 1 < reserve.
-    assert.equal(fake.calls.length, 2);
     assert.equal(fresh.usage().callsPaused, true);
-    approval(h, 3);
-    await at(h, fresh, chicago(10, 0)); // message (10th today: cap reached afterwards)
-    await at(h, fresh, chicago(10, 20));
-    assert.equal(fake.calls.length, 2, 'calls paused below the reserve');
-    assert.ok(h.ctx.db.get("SELECT 1 FROM waits WHERE call_status='quota_paused'"));
+    approval(h, 2); approval(h, 3);
+    await at(h, fresh, chicago(9, 0)); // 10th message of the day (cap reached), both waits in it
+    await at(h, fresh, chicago(9, 20));
+    assert.equal(fake.calls.length, 1, 'calls paused at the reserve');
+    assert.equal(h.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM waits WHERE call_status='quota_paused'")!.n, 2);
     assert.equal(fresh.usage().messagesToday, 10, 'the cap is never exceeded (the pause notice was suppressed at the cap)');
     // Rollover: a new day resets messages; a new month resets call-minutes.
     assert.equal(fresh.usage(chicago(9, 0, 29)).messagesToday, 0);
@@ -169,4 +164,72 @@ test('escalation: timers are durable across a restart (no duplicate message), an
     h.sup.processCommands();
     assert.ok(h.ctx.db.get('SELECT 1 FROM waits WHERE id=? AND acked_by=?', w.id, 'cli'));
   } finally { h.cleanup(); }
+});
+
+test('review#67: no event flood; a throwing channel; suppression retried next day; exhausted retries still call; one batched pause notice; cost-aware reserve; crash mid-call billed', async () => {
+  // 1. Ticking does not re-announce an open wait.
+  const a = setup(chicago(12));
+  try {
+    approval(a.h);
+    for (let i = 0; i < 10; i++) await at(a.h, a.esc, chicago(12, 0) + i * 2000);
+    assert.equal(a.h.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM events WHERE type='notify.wait_opened'")!.n, 1);
+  } finally { a.h.cleanup(); }
+  // 3 + 5. A channel that throws is a failed send; after 3 failures a blocking wait escalates to a call anyway.
+  const b = setup(chicago(12));
+  try {
+    let throwMsgs = true;
+    const orig = b.fake.sendMessage.bind(b.fake);
+    b.fake.sendMessage = async (t: string) => { if (throwMsgs) throw new Error('network down'); return orig(t); };
+    approval(b.h);
+    for (let m = 5; m <= 40; m += 5) await at(b.h, b.esc, chicago(12, m));
+    const w = b.esc.openWaits()[0]!;
+    assert.equal(w.message_status, 'failed');
+    assert.equal(w.message_attempts, 3);
+    assert.ok(b.h.ctx.db.get("SELECT 1 FROM events WHERE type='notify.escalation_failed'"));
+    assert.equal(b.fake.calls.length, 1, 'escalated to a call despite the failed messages');
+    throwMsgs = false;
+  } finally { b.h.cleanup(); }
+  // 4. A wait held back by the daily cap is messaged on a later day.
+  const c = setup(chicago(20), (cfg) => { cfg.notify.messagesPerDay = 2; });
+  try {
+    const l = c.esc.local(c.h.clock.now());
+    for (let i = 0; i < 2; i++) c.h.ctx.db.run("INSERT INTO notifications(ts, channel, wait_ids, status, billed_seconds, day, month) VALUES (?, 'message', '[]', 'sent', 0, ?, ?)", c.h.clock.now(), l.day, l.month);
+    c.h.ctx.events.emit('vm.unavailable', 'PC asleep', { level: 'warn' });
+    await at(c.h, c.esc, chicago(20, 0));
+    await at(c.h, c.esc, chicago(20, 10));
+    assert.equal(c.fake.messages.length, 0);
+    await at(c.h, c.esc, chicago(7, 0, 29));
+    assert.equal(c.fake.messages.length, 1, 'retried the next day');
+  } finally { c.h.cleanup(); }
+  // 6 + 9. One batched pause notice; the reserve accounts for the next call's cost; billed seconds are clamped.
+  const d = setup(chicago(10), (cfg) => { cfg.notify.callMinutesPerMonth = 3; cfg.notify.callReserveMin = 0; cfg.notify.maxCallSeconds = 120; });
+  try {
+    d.fake.callSeconds = 999; // a channel that over-reports
+    for (let i = 1; i <= 4; i++) approval(d.h, i);
+    await at(d.h, d.esc, chicago(10, 5));
+    await at(d.h, d.esc, chicago(10, 15));
+    assert.equal(d.fake.calls.length, 1);
+    assert.equal(d.esc.usage().callMinutesThisMonth, 2, 'billed at most maxCallSeconds (rounded up)');
+    approval(d.h, 5); approval(d.h, 6);
+    await at(d.h, d.esc, chicago(11, 0));
+    await at(d.h, d.esc, chicago(11, 15));
+    assert.equal(d.fake.calls.length, 1, '1 minute left cannot fit a 2-minute call: paused, never over the cap');
+    const pauses = d.fake.messages.filter((m) => /calls are paused/.test(m));
+    assert.equal(pauses.length, 1, 'one batched pause notice');
+    assert.match(pauses[0]!, /PR #5 [\s\S]*PR #6 /);
+  } finally { d.h.cleanup(); }
+  // 10. A crash mid-call counts the call at its maximum cost.
+  const e = setup(chicago(12));
+  try {
+    let resolveCall: () => void = () => {};
+    e.fake.placeCall = () => new Promise((r) => { resolveCall = () => r({ ok: true, seconds: 10 }); });
+    approval(e.h);
+    await at(e.h, e.esc, chicago(12, 5));
+    e.h.clock.set(chicago(12, 15));
+    void e.esc.tick();
+    await new Promise((r) => setTimeout(r, 20));
+    new Escalation(e.h.ctx, e.fake).recover(); // the process "died" while the call was in flight
+    assert.equal(e.esc.usage().callMinutesThisMonth, 1, 'counted at the 45 s maximum, rounded to a minute');
+    resolveCall();
+  } finally { e.h.cleanup(); }
 });

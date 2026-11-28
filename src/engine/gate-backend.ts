@@ -29,6 +29,8 @@ export async function gateBackendSelfCheck(ctx: Ctx): Promise<void> {
   const kind = gateBackendKind(ctx.cfg);
   const s = state(ctx.cfg);
   s.checked = true;
+  const last = ctx.db.get<{ type: string; message: string }>("SELECT type, message FROM events WHERE type IN ('gates.backend_unavailable','gates.backend_available') ORDER BY id DESC LIMIT 1");
+  if (last?.type === 'gates.backend_unavailable') { s.holdReason = `${last.message} (before restart)`.slice(0, 500); s.holdUntil = 0; } // the next good run announces recovery
   ctx.events.audit('supervisor', 'security.gate_backend', { detail: { backend: kind, ...(kind === 'devvm' ? { command: ctx.cfg.vm.command, network: ctx.cfg.security.gateNetwork } : {}) } });
   if (kind === 'local') return;
   const problem = checkDevVmExecutable(ctx.cfg.vm.command);

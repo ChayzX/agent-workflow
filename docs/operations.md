@@ -100,7 +100,7 @@ or the sandbox/VM backend being unavailable (including the gaming PC not waking)
 | After | What happens (unless the wait is answered or acknowledged first) |
 |---|---|
 | 5 min | One phone message. Waits due at the same moment are batched into one message. |
-| 15 min | One short call, only for **blocking** waits (approvals, blocked items/projects). Never for informational ones. |
+| 15 min | One short call, only for **blocking** waits (approvals, blocked items/projects); one call covers every blocking wait due at that moment. Never for informational ones. If the message could not be sent after 3 attempts, the call still goes out and an `escalation_failed` event is logged. |
 
 - **Answered** = the approval is decided, the item/project is unblocked or cancelled, the backend recovers, or you
   acknowledge it with `orchestrator ack <wait-id>` (ids are in each message, in `orchestrator status` and on the
@@ -109,7 +109,7 @@ or the sandbox/VM backend being unavailable (including the gaming PC not waking)
   earlier than 07:15 and never sooner than 15 minutes after the message.
 - **Quotas** (configurable, because plans change): 100 messages/day and 10 call-minutes/month. Above 80% of the daily
   cap only blocking waits are messaged; at the cap nothing more is sent that day. When fewer than 2 call-minutes remain
-  this month, calls stop and the wait gets a message saying calls are paused for quota. Usage is in SQLite per local
+  this month after the next call's maximum cost, calls stop and one message lists the waits and says calls are paused for quota. A wait held back by the daily cap is messaged again the next day. Usage is in SQLite per local
   calendar day/month and shown in `status` and on the dashboard.
 - Timers and usage are durable: a restart neither loses nor repeats a notification (a send in flight at a crash is
   counted as sent).

@@ -418,3 +418,15 @@ test('review#66 r2: a failed implementer run keeps its partial edits in the VM f
     pool.release(l.id);
   } finally { h.cleanup(); }
 });
+
+test('review#67 7: an outage announced before a restart is resolved once the host answers again', async () => {
+  const fake = installFake();
+  const h = vmHarness(fake);
+  try {
+    h.ctx.events.emit('vm.unavailable', 'agent work is waiting for the VM host: PC asleep', { level: 'warn' });
+    await h.sup.vmPool.recover(); // fresh process: the in-memory hold is gone, the outage is not
+    await h.sup.vmPool.reconcile({ runnableWork: false });
+    const last = h.ctx.db.get<{ type: string }>("SELECT type FROM events WHERE type IN ('vm.unavailable','vm.available') ORDER BY id DESC LIMIT 1");
+    assert.equal(last?.type, 'vm.available');
+  } finally { h.cleanup(); }
+});

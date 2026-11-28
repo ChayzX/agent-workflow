@@ -456,6 +456,8 @@ export class VmPool {
       this.ctx.events.emit('vm.unavailable', 'gaming pause is on (devvm pause): agent work stays queued until `devvm resume`', { level: 'warn' });
       this.ctx.events.audit('supervisor', 'vm.unavailable', { detail: { reason: 'gaming pause' } });
     }
+    // The host answered and is not paused: an earlier outage (asleep, unreachable) is over once its hold has passed.
+    if (!paused && !this.hostPaused && this.holdReason && this.ctx.clock.now() >= this.holdUntil) this.available();
     const ended = !paused && this.hostPaused;
     this.hostPaused = paused;
     if (ended && this.ctx.clock.now() >= this.holdUntil) this.available(); // one 'available' notice per outage
@@ -480,6 +482,9 @@ export class VmPool {
   /** Startup: leases left provisioning by a dead instance are destroyed; unknown leases (not ours) are left alone. */
   async recover(): Promise<number> {
     if (!this.enabled) return 0;
+    // An outage announced before a restart is still open: remember it, so the next success announces the recovery.
+    const last = this.ctx.db.get<{ type: string; message: string }>("SELECT type, message FROM events WHERE type IN ('vm.unavailable','vm.available') ORDER BY id DESC LIMIT 1");
+    if (last?.type === 'vm.unavailable') { this.holdReason = `${last.message} (before restart)`.slice(0, 500); this.holdUntil = 0; }
     let n = 0;
     for (const l of this.rows("status='provisioning'")) { await this.destroy(l.id, 'interrupted provisioning (supervisor restart)'); n++; }
     return n;
