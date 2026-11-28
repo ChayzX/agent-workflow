@@ -18,11 +18,18 @@ import uuid
 
 HOME = Path(os.environ.get("DEVVM_HOME", Path.home() / ".local" / "share" / "devvm")).expanduser().resolve()
 LEASES = HOME / "leases"
+# Tunnel master sockets: short paths (a Unix socket path is limited to 108 bytes, and ssh appends a temporary suffix).
+CONTROL = HOME / "ctl"
 LEASE_ID = re.compile(r"[0-9a-f]{32}")
 KEY = re.compile(r"ssh-ed25519 [A-Za-z0-9+/=]{68}")
 # Exit status for "the VM backend could not run the command" (host asleep and not waking, gaming pause, capacity,
 # provisioning failure). The orchestrator waits and retries on this status instead of treating it as a gate result.
 EX_UNAVAILABLE = 75
+# Guests have no network path of their own. Their only egress is this guest-loopback port, reverse-forwarded by the
+# lease's SSH ControlMaster to the controller's egress proxy ("proxy" in config.json, on the controller's loopback).
+GUEST_PROXY_PORT = 3128
+GUEST_PROXY = f"http://127.0.0.1:{GUEST_PROXY_PORT}"
+GUEST_IP = re.compile(r"(?:10|172\.(?:1[6-9]|2\d|3[01])|192\.168)(?:\.\d{1,3}){2,3}")
 
 
 class Unavailable(RuntimeError):
@@ -134,16 +141,69 @@ def save_json(path, payload):
 
 def guest_ssh(lease, key=None, quiet=False):
     folder = LEASES / lease["id"]
-    if not KEY.fullmatch(lease.get("host_key") or "") or not 22400 <= lease["port"] <= 22415:
+    if (not KEY.fullmatch(lease.get("host_key") or "") or not 22400 <= lease["port"] <= 22415
+            or not GUEST_IP.fullmatch(lease.get("guest_ip") or "")
+            or not all(0 <= int(part) <= 255 for part in lease["guest_ip"].split("."))
+            or lease["guest_ip"].count(".") != 3):
         raise RuntimeError("Windows returned invalid guest SSH metadata")
     name = "adev-" + lease["id"]
-    proxy = shlex.join(windows_ssh() + ["-W", f'127.0.0.1:{lease["port"]}', host_config()["target"]])
+    proxy = shlex.join(windows_ssh() + ["-W", f'{lease["guest_ip"]}:22', host_config()["target"]])
     options = ssh_options(key or folder / "identity", folder / "known_hosts") + [
         "-o", f"HostKeyAlias={name}", "-o", f"ProxyCommand={proxy}",
+        # Multiplex over the lease's tunnel master when it is up (see tunnel()); a direct session otherwise.
+        "-o", f"ControlPath={control_path(lease['id'])}", "-o", "ControlMaster=no",
     ]
     if quiet:
         options += ["-T"]
     return options
+
+
+def control_path(value):
+    return CONTROL / value[:16]
+
+
+def proxy_target():
+    """host:port of the controller's egress proxy, from config.json "proxy" (normally http://127.0.0.1:3128)."""
+    value = json.loads((HOME / "config.json").read_text()).get("proxy") or ""
+    match = re.fullmatch(r"http://([A-Za-z0-9.-]+):(\d+)/?", value)
+    if not match:
+        raise RuntimeError('config.json "proxy" must be http://<host>:<port> (the controller\'s egress proxy)')
+    return match[1], int(match[2])
+
+
+def tunnel(lease):
+    """Open, or reuse, the lease's SSH ControlMaster that carries the guest's only egress (call with the lease locked).
+
+    The master reverse-forwards guest 127.0.0.1:3128 to the controller's proxy. It exits when the guest goes away
+    (ServerAlive), and destroy() closes it. Without it, sessions still work but the guest has no egress at all.
+    """
+    folder = LEASES / lease["id"]
+    base = guest_ssh(lease, quiet=True)
+    if subprocess.run(base + ["-O", "check", "dev@localhost"], stdin=subprocess.DEVNULL, capture_output=True,
+                      timeout=30).returncode == 0:
+        return
+    control_path(lease["id"]).unlink(missing_ok=True)  # a stale socket from a master that died
+    host, port = proxy_target()
+    with (folder / "tunnel.log").open("ab") as log:
+        started = subprocess.run(
+            [("ControlMaster=yes" if option == "ControlMaster=no" else option) for option in base]
+            + ["-o", "ControlPersist=yes", "-o", "ExitOnForwardFailure=yes",
+               "-f", "-N", "-R", f"127.0.0.1:{GUEST_PROXY_PORT}:{host}:{port}", "dev@localhost"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log, timeout=90)
+    if started.returncode:
+        raise RuntimeError(f"Could not open the guest egress tunnel (ssh exit {started.returncode}; see {folder / 'tunnel.log'})")
+
+
+def close_tunnel(value):
+    folder = LEASES / value
+    lease_file = folder / "lease.json"
+    if control_path(value).exists() and lease_file.is_file():
+        try:
+            subprocess.run(guest_ssh(json.loads(lease_file.read_text()), quiet=True) + ["-O", "exit", "dev@localhost"],
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            pass
+    control_path(value).unlink(missing_ok=True)
 
 
 def get_lease(value):
@@ -212,10 +272,12 @@ def provision(value, cpus, ram_mib, disk_gib, ttl_minutes, public_key=None, purp
                 time.sleep(2)
             else:
                 raise RuntimeError("Guest did not finish cloud-init before the SSH deadline")
+            tunnel(lease)
         return lease
 
 
 def destroy(value, wake=True):
+    close_tunnel(value)
     response = request("destroy", wake=wake, id=value)
     clear_local(value)
     return response
@@ -223,7 +285,8 @@ def destroy(value, wake=True):
 
 def clear_local(value):
     folder = LEASES / value
-    for name in ("identity", "identity.pub", "known_hosts", "request.json", "lease.json"):
+    control_path(value).unlink(missing_ok=True)
+    for name in ("identity", "identity.pub", "known_hosts", "request.json", "lease.json", "tunnel.log"):
         (folder / name).unlink(missing_ok=True)
 
 
@@ -274,7 +337,9 @@ def gate(command, cpus, ram_mib, disk_gib, ttl_minutes, network, status_file=Non
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             print(f"devvm: unavailable: {exc}", file=sys.stderr, flush=True)
             return EX_UNAVAILABLE
-        namespace = "" if network else "unshare --net --pid --fork --mount-proc "
+        # With --network a gate may use the egress proxy (the guest has no other path); without it, nothing at all.
+        namespace = (f"env HTTPS_PROXY={GUEST_PROXY} HTTP_PROXY={GUEST_PROXY} https_proxy={GUEST_PROXY} http_proxy={GUEST_PROXY} "
+                     if network else "unshare --net --pid --fork --mount-proc ")
         directory = f"/tmp/agent-gate.{value}"
         # The status lives in a 0700 directory of `dev`, which the untrusted `devgate` user cannot write: the command
         # cannot forge its own exit status. A failed unpack/permission step reports "setup:<rc>" (a gate error).
@@ -313,10 +378,13 @@ def gate(command, cpus, ram_mib, disk_gib, ttl_minutes, network, status_file=Non
             print(f"Lease {value} cleanup will be retried by the host reaper: {exc}", file=sys.stderr)
 
 
-def image_build(proxy):
-    """Build a new base image in a builder VM (toolchains + agent CLIs, no secrets) and make it current."""
-    if not re.fullmatch(r"http://[A-Za-z0-9.-]+:\d+/?", proxy or ""):
-        raise RuntimeError("image-build needs --proxy http://<chasebot>:<port> (or \"proxy\" in config.json)")
+def image_build():
+    """Build a new base image in a builder VM (toolchains + agent CLIs, no secrets) and make it current.
+
+    The guest sees the proxy at GUEST_PROXY (its tunnel); that URL is what the image bakes in for every later VM.
+    """
+    proxy_target()  # fail early without a configured proxy
+    proxy = GUEST_PROXY
     script = (Path(__file__).resolve().parent / "image" / "provision-guest.sh")
     if not script.is_file():
         script = HOME / "provision-guest.sh"
@@ -359,6 +427,7 @@ def renew(value, ttl_minutes):
 def main():
     os.umask(0o077)
     LEASES.mkdir(mode=0o700, parents=True, exist_ok=True)
+    CONTROL.mkdir(mode=0o700, exist_ok=True)
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="operation", required=True)
     allocation = commands.add_parser("provision")
@@ -372,8 +441,7 @@ def main():
     remote_gate.add_argument("command")
     for operation in ("status", "destroy"):
         commands.add_parser(operation).add_argument("id", type=identifier)
-    builder = commands.add_parser("image-build")
-    builder.add_argument("--proxy")
+    commands.add_parser("image-build")
     extend = commands.add_parser("renew")
     extend.add_argument("id", type=identifier)
     extend.add_argument("--ttl-minutes", type=int, default=240)
@@ -390,7 +458,11 @@ def main():
     if operation == "ssh":
         command = args.command[1:] if args.command[:1] == ["--"] else args.command
         remote = command if len(command) <= 1 else [shlex.join(command)]
-        return subprocess.run(guest_ssh(get_lease(args.id), args.identity) + ["dev@localhost", *remote]).returncode
+        lease = get_lease(args.id)
+        if not args.identity:
+            with locked(LEASES / args.id):
+                tunnel(lease)  # reopen the guest's egress if the master died (controller restart)
+        return subprocess.run(guest_ssh(lease, args.identity) + ["dev@localhost", *remote]).returncode
     if operation == "provision":
         value = args.id or uuid.uuid4().hex
         print(f"Lease {value}", file=sys.stderr, flush=True)
@@ -400,7 +472,7 @@ def main():
     elif operation == "renew":
         output = renew(args.id, args.ttl_minutes)
     elif operation == "image-build":
-        output = image_build(args.proxy or json.loads((HOME / "config.json").read_text()).get("proxy"))
+        output = image_build()
     elif operation == "wake":
         output = request("ping", wake=True)
     elif operation == "reachable":

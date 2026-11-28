@@ -4,12 +4,12 @@ import argparse
 import base64
 import ctypes
 import io
+import ipaddress
 import json
 import os
 from pathlib import Path
 import re
 import shutil
-import socket
 import struct
 import subprocess
 import sys
@@ -26,6 +26,81 @@ PORTS = range(22400, 22416)
 RESERVE = dict(cpus=2, ram_mib=4096, disk_gib=30)
 RANGES = dict(cpus=(1, 32), ram_mib=(1024, 65536), disk_gib=(8, 512), ttl_minutes=(1, 480))
 VM_DEFAULTS = dict(cpu_cap=100, priority="low")
+# The guests' only port: the reverse-forwarded egress proxy that the controller opens inside its own SSH connection.
+GUEST_PROXY_PORT = 3128
+
+
+def pool_network(config):
+    """The dedicated host-only network for the pool (host.json "pool_net", written by Set-PoolNetwork.ps1).
+
+    Guests get static addresses guest_base+slot; the host keeps host_ip. Nothing else is reachable: one inbound
+    Block rule on the adapter refuses every connection a guest opens, and Windows does not forward between
+    interfaces. Personal VMs never use this adapter, so they are unaffected.
+    """
+    net = config.get("pool_net")
+    if not isinstance(net, dict):
+        raise ValueError("Pool network is not set up (run Set-PoolNetwork.ps1); refusing to start agent VMs")
+    for key in ("adapter", "alias", "rule", "host_ip", "guest_base"):
+        if not isinstance(net.get(key), str) or not net[key]:
+            raise ValueError(f"pool_net.{key} is missing")
+    host, base = ipaddress.IPv4Address(net["host_ip"]), ipaddress.IPv4Address(net["guest_base"])
+    subnet = ipaddress.IPv4Network(f"{host}/{int(net.get('prefix', 24))}", strict=False)
+    last = base + len(PORTS) - 1
+    if not (host.is_private and base in subnet and last in subnet and host not in {base + i for i in range(len(PORTS))}):
+        raise ValueError("pool_net addresses must be private and inside one subnet, excluding the host address")
+    return dict(net, prefix=subnet.prefixlen)
+
+
+def guest_address(net, port):
+    return str(ipaddress.IPv4Address(net["guest_base"]) + PORTS.index(port))
+
+
+# Every condition the isolation depends on, checked on the live system (ActiveStore: what Windows actually enforces,
+# including Group Policy) before a VM is started. Any problem fails closed.
+POOL_RULES = (("", "Inbound", "Any"), ("-Out-UDP", "Outbound", "UDP"), ("-Out-ICMP4", "Outbound", "ICMPv4"),
+              ("-Out-ICMP6", "Outbound", "ICMPv6"), ("-Out-TCP", "Outbound", "TCP"))
+PREFLIGHT = r'''
+$ErrorActionPreference = 'Stop'
+$net = $env:DEVVM_POOL | ConvertFrom-Json
+$problems = @()
+$a = Get-NetAdapter -Name $net.alias -ErrorAction SilentlyContinue
+if (!$a -or $a.InterfaceDescription -ne $net.adapter) { $problems += "adapter $($net.alias) is missing or is not $($net.adapter)" }
+$ip = @(Get-NetIPAddress -InterfaceAlias $net.alias -AddressFamily IPv4 -ErrorAction SilentlyContinue)
+if (@($ip | Where-Object { $_.IPAddress -eq $net.host_ip }).Count -ne 1) { $problems += "adapter $($net.alias) does not hold $($net.host_ip)" }
+$b = Get-NetAdapterBinding -Name $net.alias -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue
+if (!$b -or $b.Enabled) { $problems += "IPv6 is bound to $($net.alias)" }
+foreach ($i in @(Get-NetIPInterface -InterfaceAlias $net.alias -ErrorAction SilentlyContinue)) {
+  if ($i.Forwarding -ne 'Disabled' -or $i.WeakHostSend -ne 'Disabled' -or $i.WeakHostReceive -ne 'Disabled') { $problems += "forwarding or weak-host is enabled on $($net.alias) ($($i.AddressFamily))" }
+}
+if ($a) {
+  $nic = Get-CimInstance Win32_NetworkAdapterConfiguration -Filter "SettingID='$($a.InterfaceGuid)'"
+  if (!$nic -or $nic.TcpipNetbiosOptions -ne 2) { $problems += "NetBIOS is not disabled on $($net.alias)" }
+}
+if ((Get-Service MpsSvc).Status -ne 'Running') { $problems += 'the Windows Firewall service is not running' }
+foreach ($p in Get-NetFirewallProfile -PolicyStore ActiveStore) {
+  if ($p.Enabled -ne 'True') { $problems += "firewall profile $($p.Name) is disabled" }
+  if (@($p.DisabledInterfaceAliases) -contains $net.alias) { $problems += "firewall profile $($p.Name) excludes $($net.alias)" }
+}
+foreach ($r in $net.rules) {
+  $rule = Get-NetFirewallRule -PolicyStore ActiveStore -Name $r.name -ErrorAction SilentlyContinue
+  if (!$rule -or $rule.Enabled -ne 'True' -or $rule.Action -ne 'Block' -or $rule.Direction -ne $r.direction -or $rule.Profile -ne 'Any') { $problems += "firewall rule $($r.name) is missing, disabled, or not a $($r.direction) Block for all profiles"; continue }
+  $if = $rule | Get-NetFirewallInterfaceFilter; $it = $rule | Get-NetFirewallInterfaceTypeFilter
+  $pf = $rule | Get-NetFirewallPortFilter; $af = $rule | Get-NetFirewallAddressFilter
+  $app = $rule | Get-NetFirewallApplicationFilter; $svc = $rule | Get-NetFirewallServiceFilter
+  $any = { param($v) (@($v) -join ',') -eq 'Any' }
+  if (@($if.InterfaceAlias) -notcontains $net.alias -or !(& $any $it.InterfaceType) -or $pf.Protocol -ne $r.protocol `
+      -or !(& $any $af.RemoteAddress) -or !(& $any $af.LocalAddress) -or !(& $any $app.Program) -or ($app.Package -and !(& $any $app.Package)) `
+      -or !(& $any $svc.Service) -or ($pf.LocalPort -and !(& $any $pf.LocalPort)) -or ($pf.IcmpType -and !(& $any $pf.IcmpType))) {
+    $problems += "firewall rule $($r.name) is narrower than required" }
+  $remote = (@($pf.RemotePort) | Sort-Object) -join ','
+  if ($r.protocol -eq 'TCP' -and $remote -ne '1-21,23-65535') { $problems += "firewall rule $($r.name) must block every TCP port but 22" }
+  if ($r.protocol -ne 'TCP' -and $pf.RemotePort -and $remote -ne 'Any') { $problems += "firewall rule $($r.name) must block every port" }
+}
+# One bulk query (per-rule filter lookups are slow on hosts with hundreds of rules).
+$override = @(Get-NetFirewallSecurityFilter -PolicyStore ActiveStore -All | Where-Object { $_.OverrideBlockRules })
+if ($override.Count -and @($override | Get-NetFirewallRule | Where-Object { $_.Enabled -eq 'True' }).Count) { $problems += 'an enabled rule overrides Block rules' }
+if ($problems) { [Console]::Error.WriteLine(($problems -join '; ')); exit 3 }
+'''
 
 
 def default_limits(logical_cpus, total_ram_mib, reserve=RESERVE):
@@ -100,7 +175,7 @@ def load_json(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
-def create_seed(path, lease, ssh_keygen):
+def create_seed(path, lease, ssh_keygen, net=None):
     import pycdlib
 
     key_path = path.with_name("guest_host_key")
@@ -120,9 +195,12 @@ def create_seed(path, lease, ssh_keygen):
             ],
             "write_files": [
                 {"path": "/etc/ssh/sshd_config.d/01-devvm.conf", "permissions": "0644",
+                 # The one forward allowed: the controller's reverse tunnel to the egress proxy (guest loopback only).
                  "content": "PasswordAuthentication no\nKbdInteractiveAuthentication no\n"
                             "PermitRootLogin no\nAllowUsers dev\nAllowAgentForwarding no\n"
-                            "AllowTcpForwarding no\nX11Forwarding no\n"},
+                            "AllowTcpForwarding remote\nGatewayPorts no\nPermitOpen none\n"
+                            f"PermitListen 127.0.0.1:{GUEST_PROXY_PORT}\nAllowStreamLocalForwarding no\n"
+                            "PermitTunnel no\nX11Forwarding no\n"},
             ],
             "growpart": {"mode": "auto", "devices": ["/"], "ignore_growroot_disabled": False},
             "resize_rootfs": True,
@@ -132,6 +210,11 @@ def create_seed(path, lease, ssh_keygen):
             "user-data": ("#cloud-config\n" + json.dumps(settings) + "\n").encode(),
             "meta-data": json.dumps({"instance-id": lease["id"], "local-hostname": lease["name"]}).encode(),
         }
+        if net is not None:
+            # Static address on the pool network, no gateway, no DNS, no IPv6: the guest has no route anywhere.
+            files["network-config"] = json.dumps({"version": 2, "ethernets": {"pool": {
+                "match": {"name": "en*"}, "dhcp4": False, "dhcp6": False, "accept-ra": False,
+                "addresses": [f'{lease["guest_ip"]}/{net["prefix"]}']}}}).encode()
         iso = pycdlib.PyCdlib()
         iso.new(interchange_level=3, joliet=3, rock_ridge="1.09", vol_ident="CIDATA")
         try:
@@ -260,7 +343,11 @@ class Host:
                   "--basefolder", str(self.packs), "--register")
         if not folder.is_dir():
             raise RuntimeError("VirtualBox created an unexpected machine directory")
-        lease["host_key"] = create_seed(seed, lease, self.config["ssh_keygen"])
+        net = pool_network(self.config)
+        if lease.get("guest_ip") != guest_address(net, lease["port"]):
+            raise RuntimeError("Lease address does not match its slot")
+        self.preflight(net)
+        lease["host_key"] = create_seed(seed, lease, self.config["ssh_keygen"], net)
         self.write_lease(lease)
         self.vbox("clonemedium", "disk", self.image(), str(disk), "--format", "VDI", timeout=240)
         self.vbox("modifymedium", "disk", str(disk), "--resize", str(lease["disk_gib"] * 1024))
@@ -271,10 +358,8 @@ class Host:
                   "--clipboard-mode", "disabled", "--drag-and-drop", "disabled", "--nested-hw-virt", "off",
                   "--ioapic", "on", "--rtc-use-utc", "on", "--firmware", "efi64",
                   "--boot1", "disk", "--boot2", "none", "--boot3", "none", "--boot4", "none",
-                  "--nic1", "nat", "--nat-localhostreachable1", "off",
-                  # No DNS through the host: guests resolve nothing themselves (all egress goes through the proxy).
-                  "--natdnshostresolver1", "off", "--natdnsproxy1", "off",
-                  "--nat-pf1", f'ssh,tcp,127.0.0.1,{lease["port"]},,22')
+                  # Only the dedicated pool adapter: no NAT, so no path to the LAN, the internet or DNS.
+                  "--nic1", "hostonly", "--host-only-adapter1", net["adapter"], "--cable-connected1", "on")
         self.vbox("storagectl", guid, "--name", "SATA", "--add", "sata", "--controller", "IntelAhci")
         for port, kind, medium in (("0", "hdd", disk), ("1", "dvddrive", seed)):
             self.vbox("storageattach", guid, "--storagectl", "SATA", "--port", port, "--device", "0",
@@ -316,6 +401,18 @@ class Host:
         self.dematerialize(value)
         shutil.rmtree(folder)
         return {"id": value, "destroyed": True}
+
+    def preflight(self, net):
+        """Refuse to start a VM unless the pool adapter, its Block rule and forwarding-off are all in place."""
+        shell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+        rules = [dict(name=net["rule"] + suffix, direction=direction, protocol=protocol) for suffix, direction, protocol in POOL_RULES]
+        env = self.environment | {"DEVVM_POOL": json.dumps({k: net[k] for k in ("adapter", "alias", "host_ip")} | {"rules": rules})}
+        encoded = base64.b64encode(PREFLIGHT.encode("utf-16-le")).decode("ascii")
+        result = subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], env=env,
+                                capture_output=True, encoding="utf-8", errors="replace", timeout=60,
+                                creationflags=subprocess.CREATE_NO_WINDOW)
+        if result.returncode:
+            raise RuntimeError("Pool isolation preflight failed: " + (result.stderr.strip() or f"exit {result.returncode}")[-1500:])
 
     def image(self):
         """The base disk: the latest captured image (images/current.json) if any, else the installed one."""
@@ -379,17 +476,19 @@ class Host:
             raise ValueError("Lease ID is already reserved with a different or incomplete request")
         if (self.root / "paused").exists():
             raise ValueError("Gaming pause is enabled")
+        net = pool_network(self.config)
         active = self.records()
         check_budget(lease, active, self.limits(), free_memory_mib(),
                      shutil.disk_usage(self.root).free // GIB)
+        # A slot (historically the SSH port) fixes the guest's static address on the pool network.
         used_ports = {item["port"] for item in active}
         for port in PORTS:
-            if port not in used_ports and can_bind(port):
+            if port not in used_ports:
                 break
         else:
             raise ValueError("No SSH port is available")
         now = int(time.time())
-        lease.update(port=port, name=f"adev-{value}", phase="creating", created_at=now,
+        lease.update(port=port, guest_ip=guest_address(net, port), name=f"adev-{value}", phase="creating", created_at=now,
                      expires_at=now + lease["ttl_minutes"] * 60)
         self.write_lease(lease)
         try:
@@ -406,7 +505,7 @@ class Host:
         return self.describe(lease)
 
     def describe(self, lease):
-        keys = ("id", "name", "phase", "port", "host_key", "cpus", "ram_mib", "disk_gib", "expires_at")
+        keys = ("id", "name", "phase", "port", "guest_ip", "host_key", "cpus", "ram_mib", "disk_gib", "expires_at")
         return {key: lease.get(key) for key in keys} | {"vm_state": self.vm_state(lease)}
 
     def handle(self, request):
@@ -492,15 +591,6 @@ class Host:
             time.sleep(0.25)
         raise TimeoutError("Windows worker did not respond; inspect the lease before retrying")
 
-
-def can_bind(port):
-    with socket.socket() as probe:
-        probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        try:
-            probe.bind(("127.0.0.1", port))
-        except OSError:
-            return False
-    return True
 
 
 def entry():

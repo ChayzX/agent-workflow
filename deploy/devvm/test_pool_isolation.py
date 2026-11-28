@@ -1,0 +1,137 @@
+"""Pool isolation contract (no hardware): guest addressing, the egress tunnel, and fail-closed provisioning."""
+
+import importlib.machinery
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+import host
+
+loader = importlib.machinery.SourceFileLoader("devvm_controller_pool", str(Path(__file__).with_name("devvm")))
+spec = importlib.util.spec_from_loader(loader.name, loader)
+devvm = importlib.util.module_from_spec(spec)
+loader.exec_module(devvm)
+
+NET = dict(adapter="VirtualBox Host-Only Ethernet Adapter #9", alias="AIDevVM-Pool", rule="AIDevVM-Pool-Isolation",
+           host_ip="10.231.0.1", prefix=24, guest_base="10.231.0.10")
+LEASE = {"id": "a" * 32, "port": 22403, "guest_ip": "10.231.0.13", "host_key": "ssh-ed25519 " + "A" * 68}
+
+
+def pairs_ok(argv):
+    """Every -o / -R / -i / -p is followed by a value, never by another flag."""
+    return all(not argv[i + 1].startswith("-") for i, a in enumerate(argv[:-1]) if a in {"-o", "-R", "-i", "-p", "-F"})
+
+
+class GuestAddressing(unittest.TestCase):
+    def test_slots_map_to_static_pool_addresses(self):
+        net = host.pool_network({"pool_net": NET})
+        self.assertEqual(host.guest_address(net, 22400), "10.231.0.10")
+        self.assertEqual(host.guest_address(net, 22415), "10.231.0.25")
+
+    def test_pool_network_is_required_and_validated(self):
+        with self.assertRaisesRegex(ValueError, "not set up"):
+            host.pool_network({})
+        for bad in (dict(host_ip="8.8.8.1"), dict(guest_base="10.231.1.10"), dict(guest_base="10.231.0.250"),
+                    dict(host_ip="10.231.0.12"), dict(rule="")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                host.pool_network({"pool_net": NET | bad})
+
+    def test_provision_refuses_without_the_pool_network(self):
+        with tempfile.TemporaryDirectory() as root:
+            config = Path(root) / "host.json"
+            config.write_text(json.dumps({"root": root}))
+            worker = host.Host(config)
+            import base64, struct
+            blob = b"".join(struct.pack(">I", len(f)) + f for f in (b"ssh-ed25519", b"k" * 32))
+            key = "ssh-ed25519 " + base64.b64encode(blob).decode()
+            with self.assertRaisesRegex(ValueError, "not set up"):
+                worker.provision(dict(id="b" * 32, cpus=1, ram_mib=1024, disk_gib=8, ttl_minutes=5, public_key=key))
+            self.assertEqual(list((Path(root) / "leases").glob("*")) if (Path(root) / "leases").exists() else [], [])
+
+    def test_preflight_checks_every_condition(self):
+        for needle in ("host_ip", "InterfaceDescription", "ms_tcpip6", "Forwarding", "WeakHostSend", "WeakHostReceive",
+                       "TcpipNetbiosOptions", "MpsSvc", "PolicyStore ActiveStore", "DisabledInterfaceAliases",
+                       "Get-NetFirewallInterfaceTypeFilter", "LocalAddress", "$app.Program", "$svc.Service",
+                       "1-21,23-65535", "OverrideBlockRules", "-All", "LocalPort", "IcmpType", "Package", "exit 3"):
+            self.assertIn(needle, host.PREFLIGHT)
+
+
+class ControllerTunnel(unittest.TestCase):
+    def setUp(self):
+        self.patch = mock.patch.object(devvm, "host_config", lambda: {"port": 2224, "target": "aidevvm@192.0.2.1"})
+        self.patch.start()
+        self.home = tempfile.TemporaryDirectory()
+        self.addCleanup(self.home.cleanup)
+        self.addCleanup(self.patch.stop)
+        devvm_home = Path(self.home.name)
+        (devvm_home / "leases" / LEASE["id"]).mkdir(parents=True)
+        (devvm_home / "config.json").write_text(json.dumps({"proxy": "http://127.0.0.1:3128"}))
+        for name, value in (("HOME", devvm_home), ("LEASES", devvm_home / "leases"), ("CONTROL", devvm_home / "ctl")):
+            p = mock.patch.object(devvm, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_guest_ssh_goes_to_the_pool_address_and_multiplexes(self):
+        argv = devvm.guest_ssh(LEASE)
+        proxy = next(a for a in argv if a.startswith("ProxyCommand="))
+        self.assertIn("-W 10.231.0.13:22", proxy)
+        self.assertIn("ControlMaster=no", argv)
+        control = next(a for a in argv if a.startswith("ControlPath="))
+        self.assertTrue(control.endswith("/ctl/" + "a" * 16))
+        self.assertLess(len(control) - len("ControlPath="), 108 - 20, "socket path fits with ssh's temporary suffix")
+        self.assertTrue(pairs_ok(argv))
+
+    def test_guest_ssh_rejects_non_pool_addresses(self):
+        for ip in ("8.8.8.8", "10.231.0", "10.231.0.300", "127.0.0.1", "", None, "10.0.0.1;rm"):
+            with self.subTest(ip=ip), self.assertRaises(RuntimeError):
+                devvm.guest_ssh(LEASE | {"guest_ip": ip})
+
+    def test_tunnel_opens_one_master_reverse_forwarding_guest_loopback_to_the_proxy(self):
+        calls = []
+
+        def run(argv, **kwargs):
+            calls.append(argv)
+            return subprocess.CompletedProcess(argv, 1 if "-O" in argv else 0)
+
+        with mock.patch.object(devvm.subprocess, "run", run):
+            devvm.tunnel(LEASE)
+        check, master = calls
+        self.assertIn("check", check)
+        self.assertIn("ControlMaster=yes", master)
+        self.assertNotIn("ControlMaster=no", master)
+        self.assertIn("ExitOnForwardFailure=yes", master)
+        self.assertEqual(master[master.index("-R") + 1], "127.0.0.1:3128:127.0.0.1:3128")
+        self.assertTrue(pairs_ok(master))
+
+    def test_tunnel_is_reused_when_the_master_is_up(self):
+        calls = []
+        with mock.patch.object(devvm.subprocess, "run", lambda argv, **k: calls.append(argv) or subprocess.CompletedProcess(argv, 0)):
+            devvm.tunnel(LEASE)
+        self.assertEqual(len(calls), 1)
+
+    def test_tunnel_failure_is_an_error(self):
+        with mock.patch.object(devvm.subprocess, "run", lambda argv, **k: subprocess.CompletedProcess(argv, 255)):
+            with self.assertRaisesRegex(RuntimeError, "egress tunnel"):
+                devvm.tunnel(LEASE)
+
+    def test_image_build_bakes_the_guest_side_proxy(self):
+        self.assertEqual(devvm.GUEST_PROXY, "http://127.0.0.1:3128")
+        seen = {}
+
+        def run(argv, **kwargs):
+            seen["argv"] = argv
+            return subprocess.CompletedProcess(argv, 0)
+        with mock.patch.object(devvm, "provision", lambda *a, **k: LEASE), \
+                mock.patch.object(devvm, "request", lambda *a, **k: {"image": "x"}), \
+                mock.patch.object(devvm, "destroy", lambda *a, **k: None), \
+                mock.patch.object(devvm.subprocess, "run", run):
+            devvm.image_build()
+        self.assertIn("PROXY=http://127.0.0.1:3128", seen["argv"][-1])
+
+
+if __name__ == "__main__":
+    unittest.main()

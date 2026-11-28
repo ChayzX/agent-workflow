@@ -1,5 +1,6 @@
 // Allowlist egress proxy for agent VMs, run on the control plane (`orchestrator egress-proxy`). Guests can reach
-// nothing but this proxy (VirtualBox NAT + Windows Firewall rules, deploy/devvm/Set-EgressFirewall.ps1); the proxy
+// nothing but this proxy (an isolated host-only pool network, deploy/devvm/Set-PoolNetwork.ps1, plus an SSH reverse
+// tunnel from the controller: deploy/devvm/devvm); the proxy
 // in turn reaches only allowlisted host names, and never a private, loopback, link-local or otherwise internal
 // address, even when an allowlisted name resolves to one (no LAN, router, control-plane services or Pantry Bot).
 //

@@ -61,7 +61,7 @@ export interface Config {
     review: { cpus: number; ramMib: number; diskGib: number };
     warmPool: number;                // spare VMs kept booted while some project has runnable work
     maxLeases: number;               // concurrent agent VMs (the host's own admission limits still apply)
-    egressProxy: string | null;      // http://<chasebot>:3128 — the only destination guests can reach
+    egressProxy: string | null;      // http://127.0.0.1:3128 — the proxy as guests see it (their SSH tunnel) and as the controller reaches it
     codexAuthWriteBack: boolean;     // keep Codex's refreshed auth.json from a VM (operator decision; default off)
   };
   egress: {
@@ -69,7 +69,7 @@ export interface Config {
     allowHosts: string[];            // exact host names, or ".suffix" for a domain and its subdomains
     denyHosts: string[];             // always refused (e.g. Pantry Bot), checked before the allowlist
     allowPorts: number[];
-    allowClients: string[];          // source addresses allowed to use the proxy (the gaming PC); empty = any
+    allowClients: string[];          // source addresses allowed to use the proxy (127.0.0.1: the guests' tunnels); empty = any
     cacheDir: string | null;         // cache for plain-HTTP Debian package downloads (null = <home>/egress-cache)
     cacheMaxMb: number;
   };
@@ -140,7 +140,7 @@ export function defaultConfig(home = defaultHome()): Config {
       warmPool: 1, maxLeases: 4, egressProxy: null, codexAuthWriteBack: false,
     },
     egress: {
-      listen: '0.0.0.0', port: 3128,
+      listen: '127.0.0.1', port: 3128, // guests reach it only through the controller's SSH tunnel
       allowHosts: [
         // Provider APIs and sign-in (Claude Code, Codex)
         'api.anthropic.com', 'statsig.anthropic.com', 'chatgpt.com', '.chatgpt.com', 'api.openai.com', 'auth.openai.com',

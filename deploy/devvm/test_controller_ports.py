@@ -15,10 +15,10 @@ class GuestPortTests(unittest.TestCase):
         devvm.host_config = lambda: {'port': 2224, 'target': 'aidevvm@192.0.2.1'}
         try:
             for port in range(22400, 22416):
-                lease = {'id': 'a' * 32, 'port': port, 'host_key': 'ssh-ed25519 ' + 'A' * 68}
+                lease = {'id': 'a' * 32, 'port': port, 'guest_ip': '10.231.0.10', 'host_key': 'ssh-ed25519 ' + 'A' * 68}
                 self.assertTrue(devvm.guest_ssh(lease))
             for port in (22399, 22416):
-                lease = {'id': 'a' * 32, 'port': port, 'host_key': 'ssh-ed25519 ' + 'A' * 68}
+                lease = {'id': 'a' * 32, 'port': port, 'guest_ip': '10.231.0.10', 'host_key': 'ssh-ed25519 ' + 'A' * 68}
                 with self.assertRaises(RuntimeError):
                     devvm.guest_ssh(lease)
         finally:
