@@ -7,10 +7,12 @@ unblocks. Values in `<angle brackets>` are yours (LAN addresses, account names):
 
 | Task | State |
 |---|---|
-| 1. devvm VM backend on 0.1.1 | Merged (PR #65), after 3 independent review rounds |
-| 2. Agent sessions in VMs | PR #66: see CHECKPOINT for its review status |
-| 3. Notifications/escalation | Built and tested against a fake channel. Waits for your agentring answer (A1). |
-| 4. Release 0.1.2 | Code prepared after the merges. Publishing a GitHub Release waits for your approval (A8). |
+| 1. devvm VM backend on 0.1.1 | Merged (PR #65) after 3 independent review rounds |
+| 2. Agent sessions in VMs | Merged (PR #66) after 3 review rounds |
+| 3. Notifications/escalation + dashboard fix | Merged (PR #67) after 3 review rounds. The phone channel waits for your agentring answer (A1). |
+| 4. Release 0.1.2 | PR #68: verified ZIP in `release/` (see CHECKPOINT for merge state). A GitHub Release waits for your approval (A8). |
+
+Also found and fixed: every dashboard table had crashed at render time since 0.1.0.
 
 Nothing hardware-related is verified until you run part C. Code is tested only against fakes.
 
@@ -140,6 +142,11 @@ python3 deploy/devvm/wake_acceptance.py             # expect PASS asleep / wake 
 ./bin/orchestrator start --goal examples/goals/wordfreq-cli.md --repo new
 ./bin/orchestrator status     # watch: "Agent backend: devvm — N VM(s)"; send me status + logs if anything blocks
 ```
+
+**C5. HawkScan of the dashboard** (closes the security gap left tonight). Installing the HawkScan CLI was refused in
+my environment, so I could only probe the new endpoints by hand (all held: 401/403/404, CSP). Run your HawkScan setup
+from the operator verification (#52) against the 0.1.2 dashboard. It now includes `GET /api/notifications` and
+`POST /api/waits/<id>/ack`.
 
 ## D. After that
 
