@@ -138,7 +138,7 @@ test('devvm: an unavailable VM host makes gates wait (never run here), once-per-
 
 test('devvm: credentials in the tree block the export to the VM; an untrusted executable fails closed', async () => {
   const fake = installFake();
-  const { dir, commit } = repoWith({ 'config.js': 'const key = "AKIAABCDEFGHIJKLMNOP";\n' });
+  const { dir, commit } = repoWith({ 'config.js': 'const key = "AKIAABCDEFGHIJKLMNOP";\n' }); // orchestrator:allow-secret (test fixture)
   const h = makeHarness(noAgents, (c) => { c.security.gateBackend = 'devvm'; c.vm.command = fake.bin; });
   try {
     const s = await runGates(h.ctx, { projectId: 'p1', workItemId: null, scope: 'task', cwd: dir, commit, gates: [{ name: 'test', command: 'true', required: true }] as never });
@@ -261,7 +261,7 @@ test('review#65 F3: a gate command that itself exits 75 or 255 is a recorded fai
 
 test('review#65 F4: credentials anywhere in the exported commit (dist/, node_modules/, binaries) block the export', async () => {
   const fake = installFake();
-  const { dir, commit } = repoWith({ 'src.js': 'ok', 'dist/config.js': 'const k = "AKIAABCDEFGHIJKLMNOP";\n', 'blob.bin': `\0\0AKIAQRSTUVWXYZABCDEF\0` });
+  const { dir, commit } = repoWith({ 'src.js': 'ok', 'dist/config.js': 'const k = "AKIAABCDEFGHIJKLMNOP";\n', 'blob.bin': `\0\0AKIAQRSTUVWXYZABCDEF\0` }); // orchestrator:allow-secret (test fixture)
   const h = makeHarness(noAgents, (c) => { c.security.gateBackend = 'devvm'; c.vm.command = fake.bin; });
   try {
     const s = await runGates(h.ctx, { projectId: 'p1', workItemId: null, scope: 'task', cwd: dir, commit, gates: [{ name: 't', command: 'true', required: true }] as never });

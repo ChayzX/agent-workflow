@@ -86,4 +86,6 @@ Stated plainly so nothing is over-claimed. See `docs/acceptance-matrix.md` for w
 ## Notifications (0.1.2)
 - **No delivery channel yet.** Escalation (waits, timers, quiet hours, quotas, `ack`) is implemented and tested with a
   fake notifier. agentring's interface is not known, so nothing reaches the phone until that channel is added.
+- **A restart during a "host reachable but full" outage** can close and re-open that outage once, so the operator may
+  get one extra message for it (never a call: backend outages are message-only).
 - **At-most-once delivery.** A notification in flight when the supervisor dies is counted as sent and not repeated.
