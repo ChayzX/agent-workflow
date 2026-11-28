@@ -15,6 +15,15 @@ overnight work is done. The morning checklist is `docs/MORNING.md` on branch `cl
 | 4. release 0.1.2 | PR #68 | **Merged** fee706e (APPROVE at 45aaf63). ZIP sha256 41c533ab27931d1748c150c253ae9b5eaf0987db19ac6550688fa64008dc4324. Not published (needs approval). |
 | Morning checklist | `docs/MORNING.md` on this branch | Final. Hardware checks tracked in issue #69. Overnight auto-resume task deleted. |
 
+Operator answers (2026-11-28, after the overnight run):
+- agentring config is per computer; the operator will have an agent copy it to Chasebot. Build the Notifier adapter
+  from that copy (credentials into ORCH_HOME/secrets, mode 600; never into VMs).
+- Quiet hours: Central time (America/Chicago, the default) confirmed.
+- Shared credentials across VMs: option (a), accept as built (vm.codexAuthWriteBack stays false).
+- Public history of claude/devvm-vm-gates: leave it (no rewrite).
+- GitHub Release 0.1.2: approved in principle ("sure"); publish once part C of MORNING.md passes unless told "now".
+- Still open: egress allowlist additions and Pantry Bot hosts (A3), Tailscale (A9), the project plan (A5).
+
 Key facts found tonight:
 - Smoke gate 1: a fresh netns `/proc/net/route` is empty on current kernels (no header), so "1 line" is wrong.
 - Claude `setup-token`: documented 1-year token for Pro/Max via CLAUDE_CODE_OAUTH_TOKEN; concurrent multi-machine
