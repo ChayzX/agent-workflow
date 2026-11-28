@@ -473,9 +473,11 @@ export class Supervisor {
         } else {
           ctx.queue.release(task.id, this.instanceId, { status: 'queued', cls: 'transient', message: `VM setup failed: ${(e as Error).message}`, countAttempt: true, notBefore: ctx.clock.now() + 30_000 });
         }
-        if (claimed) this.vmPool.release(claimed);
         return;
-      } finally { clearInterval(keepAlive); }
+      } finally {
+        clearInterval(keepAlive);
+        if (!vm && claimed) this.vmPool.release(claimed); // the run never started: give the lease back (exactly once)
+      }
       this.taskLeases.set(task.id, vm.lease.id);
     }
     try {
@@ -560,7 +562,7 @@ export class Supervisor {
           ctx.queue.release(task.id, this.instanceId, { status: 'queued', cls: wait ? 'interrupted' : 'transient', message: `could not take the result back from the VM: ${(e as Error).message}`, countAttempt: !wait, notBefore: ctx.clock.now() + (wait ? (e as VmWaitError).retryMs : 30_000) });
           return;
         }
-      } else if (result.ok || !['usage_limit', 'interrupted', 'rate_limit'].includes(result.failure?.cls ?? '')) {
+      } else if (task.read_only && (result.ok || !['usage_limit', 'interrupted', 'rate_limit'].includes(result.failure?.cls ?? ''))) {
         // Read-only work leaves nothing behind in the shared review VM unless its session may still be resumed.
         await this.vmPool.cleanupDir(vm.lease, vm.dir);
       }
