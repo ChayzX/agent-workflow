@@ -4,7 +4,7 @@
 
 Runs development work in throwaway VMs on a separate host, adds operator notifications and escalation, and fixes the
 dashboard. Every change was independently reviewed before merge (PRs #65, #66, #67) and has regression tests against a
-fake `devvm` and a fake notifier. **Nothing in this release has run on the real VM host or a phone yet**; the
+fake `devvm` and a fake notifier. **Nothing in this release has run on the real VM host or a phone since integration** (the devvm lifecycle passed on the real host before it); the
 operator-run acceptance scripts are listed in `docs/acceptance-matrix.md`.
 
 ### VM backends (`deploy/devvm/`, `security.gateBackend` / `security.agentBackend`)
@@ -14,8 +14,8 @@ operator-run acceptance scripts are listed in `docs/acceptance-matrix.md`.
 - Agent sessions can run in VMs (`agentBackend: "devvm"`): one VM per work item, kept through remediation so sessions
   resume; a separate per-project VM for reviews, audits and planning; a warm spare while work is runnable; TTL renewal,
   and rebuild from checkpoints when a VM is lost.
-- Workspace in as a git bundle, result out as a binary patch that the supervisor applies (only after it builds
-  cleanly), commits and pushes. The GitHub token never enters a VM; provider credentials are copied in over stdin from
+- Workspace in as a git bundle, result out as a binary patch that the supervisor applies (only after it applies
+  cleanly in a private index), commits and pushes. The GitHub token never enters a VM; provider credentials are copied in over stdin from
   0600 files; API-key Codex logins are refused unless billing is authorized.
 - An unavailable VM host (asleep, gaming pause, full, SSH lost) makes work wait; it never runs on the control plane and
   never counts as a failure. `devvm pause` holds all new agent work.
@@ -28,14 +28,14 @@ operator-run acceptance scripts are listed in `docs/acceptance-matrix.md`.
 
 ### Operator notifications
 - Waits (approvals, blocked items/projects, finished projects, backend outages) escalate to one message after 5 minutes
-  and one short call after 15 minutes for blocking waits, with quiet hours (23:00–07:00 America/Chicago), daily
+  and one short call after 15 minutes for approvals and blocked items/projects (backend outages are message-only), with quiet hours (23:00–07:00 America/Chicago), daily
   message and monthly call-minute quotas, durable timers, and `orchestrator ack <id>`. The delivery channel (agentring)
   is not connected yet.
 
 ### Fixes
 - Dashboard: every table crashed at render time since 0.1.0 (rows were never passed). Found by rendering the
   dashboard in a real browser.
-- `prune` removes lock-only lease folders; a gate command exiting 75 or 255 is recorded as its own failure.
+- `devvm prune` removes lock-only lease folders; a gate command exiting 75 or 255 is recorded as its own failure.
 
 ### Upgrade notes
 - Database migrations v2 (VM leases) and v3 (notifications) run automatically.
