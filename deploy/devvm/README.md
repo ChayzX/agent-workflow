@@ -29,7 +29,7 @@ For a shell-free script, save the lease ID before provisioning and call `destroy
 | `wake` | Wake as needed and wait for the Windows worker's authenticated health response. |
 | `reachable` | Report whether the gaming PC's listener answers right now, without waking it. |
 | `renew ID [--ttl-minutes N]` | Extend a running lease to now + N minutes (at most 480). |
-| `image-build [--proxy URL]` | Build and activate a new base image (see Base image). |
+| `image-build` | Build and activate a new base image (see Base image). |
 
 ## Capacity and access
 
@@ -47,11 +47,17 @@ For a shell-free script, save the lease ID before provisioning and call `destroy
   permits forwarding only to the pool guests' SSH ports. Each guest has a separate disk, pool address and SSH host key.
 - **Isolation: only the pool is confined; other VirtualBox VMs are untouched.** `Set-PoolNetwork.ps1` creates one
   dedicated host-only adapter for the pool (never modifying existing adapters), with forwarding, IPv6 and file sharing
-  off, and one inbound Block rule on that adapter for every protocol: a guest cannot open a connection to the PC, and
-  Windows routes nothing onward, so it reaches no LAN host, router, internet, DNS or Pantry Bot. Guests have a static
-  address, no gateway and no resolver. `host.py` refuses to start a VM unless the adapter, its address, the rule and
-  forwarding-off are all in place (checked on every provision). Guests on the shared pool segment can reach each
-  other; every guest holds the same provider credential copies, so this exposes nothing a guest does not already have.
+  off, NetBIOS off, weak-host send/receive off, and firewall rules on that adapter only: inbound, every protocol is
+  blocked (a guest cannot open a connection to the PC); outbound, everything but TCP 22 is blocked (the PC sends
+  guests nothing but the SSH management connection, so a guest cannot answer the PC's LLMNR/mDNS/NetBIOS/SSDP
+  lookups). Windows routes nothing onward, so a guest reaches no LAN host, router, internet, DNS or Pantry Bot even
+  as root with its own routes. Guests have a static address, no gateway and no resolver. `host.py` refuses to start
+  a VM unless the adapter, its address, IPv6/NetBIOS/forwarding/weak-host off, the firewall service, every profile
+  and every rule (as enforced, including Group Policy) are in place, checked on every provision.
+- **Accepted by the operator (2026-11-28): guests on the shared pool segment can reach each other.** Agents are root
+  in their guest, so one guest could connect to services another binds, or take another slot's address (pinned host
+  keys turn that into a denial of service, not a takeover). Every guest already holds the same provider credential
+  copies; what is exposed is another lease's work in progress. Per-VM adapters would remove this.
 - **Egress: guests reach only the egress proxy, through the controller.** Each lease has one SSH ControlMaster on the
   controller that reverse-forwards the guest's `127.0.0.1:3128` to the proxy (`ssh -R`). It is opened at provision
   and closed at destroy, and every session to the guest multiplexes over it. Guests sshd allows only that one
@@ -152,7 +158,9 @@ Under NEM, a fresh guest takes about 2.5 minutes to finish first boot and cloud-
 
 5. **Pool isolation and egress (agent VMs).** On Windows, copy `host.py` and `main.tf` to `C:\ProgramData\AIDevVM`, then
    in an elevated PowerShell in `deploy\devvm`: `.\Set-PoolNetwork.ps1 -ControllerAddress <controller-ip>` (it also
-   rewrites `PermitOpen` for the guests and restarts sshd and the worker; `-Remove` undoes it). On the controller:
+   rewrites `PermitOpen` for the guests and restarts sshd and the worker; `-Remove` removes the adapter, rules and
+   `pool_net`, but not the SSH changes: restore those from the `*.bak-<timestamp>` copies). Re-run it after any
+   `Install-Windows.ps1` run, which writes the old loopback `PermitOpen`. On the controller:
    `sudo sh deploy/devvm/chasebot-egress-firewall.sh`, set `"proxy": "http://127.0.0.1:3128"` in
    `~/.local/share/devvm/config.json`, set `vm.egressProxy` to `http://127.0.0.1:3128` and `egress.listen` /
    `egress.allowClients` to `127.0.0.1` / `["127.0.0.1"]` in `$ORCH_HOME/config.json`, and start

@@ -55,24 +55,44 @@ def guest_address(net, port):
     return str(ipaddress.IPv4Address(net["guest_base"]) + PORTS.index(port))
 
 
-# Every condition the isolation depends on, checked on the live system before a VM is started (fail closed).
+# Every condition the isolation depends on, checked on the live system (ActiveStore: what Windows actually enforces,
+# including Group Policy) before a VM is started. Any problem fails closed.
+POOL_RULES = (("", "Inbound", "Any"), ("-Out-UDP", "Outbound", "UDP"), ("-Out-ICMP4", "Outbound", "ICMPv4"),
+              ("-Out-ICMP6", "Outbound", "ICMPv6"), ("-Out-TCP", "Outbound", "TCP"))
 PREFLIGHT = r'''
 $ErrorActionPreference = 'Stop'
 $net = $env:DEVVM_POOL | ConvertFrom-Json
 $problems = @()
-$ip = Get-NetIPAddress -InterfaceAlias $net.alias -AddressFamily IPv4 -ErrorAction SilentlyContinue
-if (!$ip -or @($ip | Where-Object { $_.IPAddress -eq $net.host_ip }).Count -ne 1) { $problems += "adapter $($net.alias) does not hold $($net.host_ip)" }
-foreach ($i in @(Get-NetIPInterface -InterfaceAlias $net.alias -ErrorAction SilentlyContinue)) { if ($i.Forwarding -ne 'Disabled') { $problems += "forwarding is enabled on $($net.alias) ($($i.AddressFamily))" } }
-$rule = Get-NetFirewallRule -Name $net.rule -ErrorAction SilentlyContinue
-if (!$rule -or $rule.Enabled -ne 'True' -or $rule.Action -ne 'Block' -or $rule.Direction -ne 'Inbound') { $problems += "firewall rule $($net.rule) is missing, disabled or not an inbound Block" }
-else {
-  $if = ($rule | Get-NetFirewallInterfaceFilter).InterfaceAlias
-  $pf = $rule | Get-NetFirewallPortFilter
-  $af = $rule | Get-NetFirewallAddressFilter
-  if (@($if) -notcontains $net.alias -or $pf.Protocol -ne 'Any' -or @($af.RemoteAddress) -notcontains 'Any') { $problems += "firewall rule $($net.rule) does not block every protocol from every address on $($net.alias)" }
+$a = Get-NetAdapter -Name $net.alias -ErrorAction SilentlyContinue
+if (!$a -or $a.InterfaceDescription -ne $net.adapter) { $problems += "adapter $($net.alias) is missing or is not $($net.adapter)" }
+$ip = @(Get-NetIPAddress -InterfaceAlias $net.alias -AddressFamily IPv4 -ErrorAction SilentlyContinue)
+if (@($ip | Where-Object { $_.IPAddress -eq $net.host_ip }).Count -ne 1) { $problems += "adapter $($net.alias) does not hold $($net.host_ip)" }
+$b = Get-NetAdapterBinding -Name $net.alias -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue
+if (!$b -or $b.Enabled) { $problems += "IPv6 is bound to $($net.alias)" }
+foreach ($i in @(Get-NetIPInterface -InterfaceAlias $net.alias -ErrorAction SilentlyContinue)) {
+  if ($i.Forwarding -ne 'Disabled' -or $i.WeakHostSend -ne 'Disabled' -or $i.WeakHostReceive -ne 'Disabled') { $problems += "forwarding or weak-host is enabled on $($net.alias) ($($i.AddressFamily))" }
 }
-$profiles = Get-NetFirewallProfile
-if (@($profiles | Where-Object { $_.Enabled -ne 'True' }).Count) { $problems += 'a Windows Firewall profile is disabled' }
+if ($a) {
+  $nic = Get-CimInstance Win32_NetworkAdapterConfiguration -Filter "SettingID='$($a.InterfaceGuid)'"
+  if (!$nic -or $nic.TcpipNetbiosOptions -ne 2) { $problems += "NetBIOS is not disabled on $($net.alias)" }
+}
+if ((Get-Service MpsSvc).Status -ne 'Running') { $problems += 'the Windows Firewall service is not running' }
+foreach ($p in Get-NetFirewallProfile -PolicyStore ActiveStore) {
+  if ($p.Enabled -ne 'True') { $problems += "firewall profile $($p.Name) is disabled" }
+  if (@($p.DisabledInterfaceAliases) -contains $net.alias) { $problems += "firewall profile $($p.Name) excludes $($net.alias)" }
+}
+foreach ($r in $net.rules) {
+  $rule = Get-NetFirewallRule -PolicyStore ActiveStore -Name $r.name -ErrorAction SilentlyContinue
+  if (!$rule -or $rule.Enabled -ne 'True' -or $rule.Action -ne 'Block' -or $rule.Direction -ne $r.direction -or $rule.Profile -ne 'Any') { $problems += "firewall rule $($r.name) is missing, disabled, or not a $($r.direction) Block for all profiles"; continue }
+  $if = $rule | Get-NetFirewallInterfaceFilter; $it = $rule | Get-NetFirewallInterfaceTypeFilter
+  $pf = $rule | Get-NetFirewallPortFilter; $af = $rule | Get-NetFirewallAddressFilter
+  $app = $rule | Get-NetFirewallApplicationFilter; $svc = $rule | Get-NetFirewallServiceFilter
+  if (@($if.InterfaceAlias) -notcontains $net.alias -or @($it.InterfaceType) -notcontains 'Any' -or $pf.Protocol -ne $r.protocol `
+      -or @($af.RemoteAddress) -notcontains 'Any' -or @($af.LocalAddress) -notcontains 'Any' -or $app.Program -ne 'Any' -or $svc.Service -ne 'Any') {
+    $problems += "firewall rule $($r.name) is narrower than required" }
+  if ($r.protocol -eq 'TCP' -and ((@($pf.RemotePort) -join ',') -ne '1-21,23-65535')) { $problems += "firewall rule $($r.name) must block every TCP port but 22" }
+}
+if (@(Get-NetFirewallRule -PolicyStore ActiveStore | Where-Object { $_.Enabled -eq 'True' -and $_.Action -eq 'Allow' } | Get-NetFirewallSecurityFilter | Where-Object { $_.OverrideBlockRules }).Count) { $problems += 'an enabled rule overrides Block rules' }
 if ($problems) { [Console]::Error.WriteLine(($problems -join '; ')); exit 3 }
 '''
 
@@ -379,8 +399,10 @@ class Host:
     def preflight(self, net):
         """Refuse to start a VM unless the pool adapter, its Block rule and forwarding-off are all in place."""
         shell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
-        env = self.environment | {"DEVVM_POOL": json.dumps({k: net[k] for k in ("alias", "rule", "host_ip")})}
-        result = subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-Command", PREFLIGHT], env=env,
+        rules = [dict(name=net["rule"] + suffix, direction=direction, protocol=protocol) for suffix, direction, protocol in POOL_RULES]
+        env = self.environment | {"DEVVM_POOL": json.dumps({k: net[k] for k in ("adapter", "alias", "host_ip")} | {"rules": rules})}
+        encoded = base64.b64encode(PREFLIGHT.encode("utf-16-le")).decode("ascii")
+        result = subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], env=env,
                                 capture_output=True, encoding="utf-8", errors="replace", timeout=60,
                                 creationflags=subprocess.CREATE_NO_WINDOW)
         if result.returncode:

@@ -53,8 +53,10 @@ class GuestAddressing(unittest.TestCase):
             self.assertEqual(list((Path(root) / "leases").glob("*")) if (Path(root) / "leases").exists() else [], [])
 
     def test_preflight_checks_every_condition(self):
-        for needle in ("host_ip", "Forwarding", "Disabled", "Block", "Inbound", "Protocol -ne 'Any'", "RemoteAddress",
-                       "Get-NetFirewallProfile", "exit 3"):
+        for needle in ("host_ip", "InterfaceDescription", "ms_tcpip6", "Forwarding", "WeakHostSend", "WeakHostReceive",
+                       "TcpipNetbiosOptions", "MpsSvc", "PolicyStore ActiveStore", "DisabledInterfaceAliases",
+                       "Get-NetFirewallInterfaceTypeFilter", "LocalAddress", "Program -ne 'Any'", "Service -ne 'Any'",
+                       "1-21,23-65535", "OverrideBlockRules", "exit 3"):
             self.assertIn(needle, host.PREFLIGHT)
 
 
@@ -68,7 +70,7 @@ class ControllerTunnel(unittest.TestCase):
         devvm_home = Path(self.home.name)
         (devvm_home / "leases" / LEASE["id"]).mkdir(parents=True)
         (devvm_home / "config.json").write_text(json.dumps({"proxy": "http://127.0.0.1:3128"}))
-        for name, value in (("HOME", devvm_home), ("LEASES", devvm_home / "leases")):
+        for name, value in (("HOME", devvm_home), ("LEASES", devvm_home / "leases"), ("CONTROL", devvm_home / "ctl")):
             p = mock.patch.object(devvm, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -78,7 +80,9 @@ class ControllerTunnel(unittest.TestCase):
         proxy = next(a for a in argv if a.startswith("ProxyCommand="))
         self.assertIn("-W 10.231.0.13:22", proxy)
         self.assertIn("ControlMaster=no", argv)
-        self.assertTrue(any(a.startswith("ControlPath=") and a.endswith("/ctl") for a in argv))
+        control = next(a for a in argv if a.startswith("ControlPath="))
+        self.assertTrue(control.endswith("/ctl/" + "a" * 16))
+        self.assertLess(len(control) - len("ControlPath="), 108 - 20, "socket path fits with ssh's temporary suffix")
         self.assertTrue(pairs_ok(argv))
 
     def test_guest_ssh_rejects_non_pool_addresses(self):
