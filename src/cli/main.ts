@@ -17,7 +17,7 @@ import { Dashboard, hashToken, coverage, providers as providerRows } from '../we
 import { findBwrap } from '../security/sandbox.js';
 import { checkDevVmExecutable, devvm, devvmSupportsStatusFile } from '../vm/devvm.js';
 import { EgressProxy } from '../vm/egress-proxy.js';
-import { Escalation, FakeNotifier, NullNotifier } from '../notify/escalation.js';
+import { Escalation, NullNotifier } from '../notify/escalation.js';
 import { AgentRingNotifier } from '../notify/agentring.js';
 import { exportRelease } from '../engine/release.js';
 import { collectDir, writeZip, extractZip } from '../util/zip.js';
@@ -196,9 +196,9 @@ async function main(): Promise<number> {
         return 0;
       }
       case 'notify-test': {
-        if (cfg.notify.backend === 'none') throw new Error('notify.backend is "none": set it in config.json first');
-        const notifier = cfg.notify.backend === 'agentring' ? new AgentRingNotifier(cfg.home) : new FakeNotifier();
-        const r = await new Escalation(ctx, notifier).test(flags.call ? 'call' : 'message');
+        // Only a real channel: a test against 'none'/'fake' would record real usage for nothing.
+        if (cfg.notify.backend !== 'agentring') throw new Error(`notify.backend is "${cfg.notify.backend}": set it to "agentring" in config.json first`);
+        const r = await new Escalation(ctx, new AgentRingNotifier(cfg.home)).test(flags.call ? 'call' : 'message');
         out(r.detail);
         return r.ok ? 0 : 1;
       }

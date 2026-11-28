@@ -5,7 +5,7 @@
 // Calls: AgentRing's `call` tool has no duration limit and blocks until the call ends. The cap is enforced
 // client-side by aborting the request at maxSeconds. Aborting may NOT hang up the phone (accepted operator risk), so
 // every call whose request was sent is billed at the full cap, whatever happens next.
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Notifier } from './escalation.js';
 
@@ -34,10 +34,12 @@ export function parseRpc(body: string, contentType: string, id: number): { resul
 
 async function callTool(fetchImpl: Fetch, endpoint: string, key: string, name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult> {
   let session: string | undefined;
+  let protocol: string | undefined; // negotiated by initialize; sent on every later request (MCP 2025-06-18)
   let sent = false;
   const post = async (msg: Record<string, unknown>): Promise<unknown> => {
     const headers: Record<string, string> = { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${key}` };
-    if (session) { headers['mcp-session-id'] = session; headers['mcp-protocol-version'] = PROTOCOL; }
+    if (session) headers['mcp-session-id'] = session;
+    if (protocol) headers['mcp-protocol-version'] = protocol;
     const r = await fetchImpl(endpoint, { method: 'POST', headers, body: JSON.stringify(msg), signal });
     session = r.headers.get('mcp-session-id') ?? session;
     const text = await r.text();
@@ -48,12 +50,13 @@ async function callTool(fetchImpl: Fetch, endpoint: string, key: string, name: s
     return res.result;
   };
   try {
-    await post({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: 'agent-workflow', version: '0.1.2' } } });
+    const init = await post({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: 'agent-workflow', version: '0.1.2' } } }) as { protocolVersion?: unknown } | undefined;
+    protocol = typeof init?.protocolVersion === 'string' && /^[0-9-]{1,20}$/.test(init.protocolVersion) ? init.protocolVersion : PROTOCOL;
     await post({ jsonrpc: '2.0', method: 'notifications/initialized' });
     sent = true; // from here on the tool may have run, even if we never see its answer
     return (await post({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name, arguments: args } })) as ToolResult;
   } catch (e) {
-    if (!sent) throw new NotSent((e as Error).message);
+    if (!sent) throw new NotSent(e instanceof SyntaxError ? 'unreadable server response' : (e as Error).message);
     throw e;
   }
 }
@@ -64,14 +67,17 @@ export class AgentRingNotifier implements Notifier {
 
   private key(): string | null {
     try {
-      const env = readFileSync(join(this.home, 'secrets', 'agentring.env'), 'utf8');
+      const file = join(this.home, 'secrets', 'agentring.env');
+      const st = statSync(file);
+      if ((st.mode & 0o077) || (typeof process.getuid === 'function' && st.uid !== process.getuid())) return null; // owner-only, like every secret
+      const env = readFileSync(file, 'utf8');
       return /^(?:export\s+)?AGENTRING_API_KEY=["']?([A-Za-z0-9_-]+)["']?\s*$/m.exec(env)?.[1] ?? null;
     } catch { return null; }
   }
 
   async sendMessage(text: string): Promise<{ ok: boolean; error?: string; uncertain?: boolean }> {
     const key = this.key();
-    if (!key) return { ok: false, error: 'AgentRing credential missing or invalid (secrets/agentring.env)' };
+    if (!key) return { ok: false, error: 'AgentRing credential missing, invalid, or not mode 600 (secrets/agentring.env)' };
     if (text.length > 4000) return { ok: false, error: 'AgentRing message exceeds 4000 characters' };
     try {
       const r = await callTool(this.fetchImpl, this.endpoint, key, 'send_message', { text }, AbortSignal.timeout(MESSAGE_TIMEOUT_MS));
@@ -84,7 +90,7 @@ export class AgentRingNotifier implements Notifier {
 
   async placeCall(text: string, maxSeconds: number): Promise<{ ok: boolean; seconds?: number; error?: string; uncertain?: boolean }> {
     const key = this.key();
-    if (!key) return { ok: false, error: 'AgentRing credential missing or invalid (secrets/agentring.env)' };
+    if (!key) return { ok: false, error: 'AgentRing credential missing, invalid, or not mode 600 (secrets/agentring.env)' };
     // Hard client-side cap, handshake included. A ref'd timer (not AbortSignal.timeout) so a hung call keeps the
     // process alive until the cap fires.
     const cap = new AbortController();

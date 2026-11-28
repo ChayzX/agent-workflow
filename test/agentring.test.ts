@@ -2,7 +2,7 @@
 // header, sent/failed/uncertain outcomes, the hard client-side call cap, and full-cost billing for uncertain calls.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { AgentRingNotifier, parseRpc, type Fetch } from '../src/notify/agentring.js';
@@ -127,4 +127,68 @@ test('escalation: an uncertain call is billed at the maximum, marked unknown and
     assert.equal(refused.ok, false); assert.match(refused.detail, /^refused/);
     assert.equal(calls, 2, 'the refused test call never reached the channel');
   } finally { h.cleanup(); }
+});
+
+test('review#71: in-flight sends count against quotas; a thrown call is uncertain; an uncertain message is not retried', async () => {
+  const h = makeHarness(none, (c) => { c.notify.backend = 'fake'; });
+  try {
+    h.clock.set(chicago(12));
+    let calls = 0;
+    const fine: Notifier = { name: 'fine', async sendMessage() { return { ok: true }; }, async placeCall() { calls++; return { ok: true, seconds: 10 }; } };
+    const esc = new Escalation(h.ctx, fine);
+    const l = esc.local(h.clock.now());
+    // 420 s used + a 60 s call still in flight ('sending'): 2 minutes left = the reserve, so a call must be refused.
+    h.ctx.db.run("INSERT INTO notifications(ts, channel, wait_ids, status, billed_seconds, day, month) VALUES (?, 'call', '[]', 'sent', 420, ?, ?)", h.clock.now(), l.day, l.month);
+    h.ctx.db.run("INSERT INTO notifications(ts, channel, wait_ids, status, billed_seconds, day, month) VALUES (?, 'call', '[]', 'sending', 60, ?, ?)", h.clock.now(), l.day, l.month);
+    const r = await esc.test('call');
+    assert.match(r.detail, /^refused/, r.detail);
+    assert.equal(calls, 0);
+  } finally { h.cleanup(); }
+  const h2 = makeHarness(none, (c) => { c.notify.backend = 'fake'; });
+  try {
+    h2.clock.set(chicago(12));
+    let messages = 0; let calls = 0;
+    const flaky: Notifier = {
+      name: 'flaky',
+      async sendMessage() { messages++; return { ok: false, uncertain: true, error: 'lost' }; },
+      async placeCall() { calls++; throw new Error('socket closed mid-call'); },
+    };
+    const esc = new Escalation(h2.ctx, flaky);
+    h2.ctx.policy.request('human_review_required', 'PR #2 needs a human review', { requestedBy: 'test', dedup: 't:2' });
+    for (const m of [5, 10, 15, 20, 40, 90]) { h2.clock.set(chicago(12, m)); await esc.tick(); }
+    const w = esc.openWaits()[0]!;
+    assert.equal(messages, 1, 'an unconfirmed message is never retried');
+    assert.equal(w.message_status, 'unknown');
+    assert.equal(esc.usage().messagesToday, 1, 'and it is counted');
+    assert.equal(calls, 1, 'the call still follows (message may have arrived), once');
+    assert.equal(w.call_status, 'unknown', 'a throwing channel mid-call is uncertain, not failed');
+    assert.equal(esc.usage().callMinutesThisMonth, 1, 'billed at the maximum');
+    assert.ok(h2.ctx.db.get("SELECT 1 FROM events WHERE type='notify.call_unknown'"));
+    assert.ok(!h2.ctx.db.get("SELECT 1 FROM events WHERE type='notify.call_failed'"));
+  } finally { h2.cleanup(); }
+});
+
+test('review#71: a hung handshake is cut at the cap and billed 0 (nothing sent); a group-readable key is refused; multi-line SSE', async () => {
+  const h = home();
+  try {
+    const seen: string[] = [];
+    const hungInit: Fetch = (_u, init) => { seen.push(JSON.parse(init.body).method); return new Promise((_r, rej) => init.signal.addEventListener('abort', () => rej(init.signal.reason))); };
+    const r = await new AgentRingNotifier(h, hungInit).placeCall('x', 1);
+    assert.equal(r.ok, false); assert.equal(r.uncertain, undefined, 'tools/call was never sent');
+    assert.deepEqual(seen, ['initialize']);
+    // Protocol version from initialize is sent on every later request.
+    const s = server(ok);
+    await new AgentRingNotifier(h, s.fetch).sendMessage('hi');
+    assert.ok(s.seen.slice(1).every((x) => x.headers['mcp-protocol-version'] === '2025-06-18'));
+  } finally { rmSync(h, { recursive: true, force: true }); }
+  const loose = home();
+  try {
+    writeFileSync(join(loose, 'secrets', 'agentring.env'), 'export AGENTRING_API_KEY=ak_x\n', { mode: 0o644 });
+    chmodSync(join(loose, 'secrets', 'agentring.env'), 0o644);
+    const s = server(ok);
+    const r = await new AgentRingNotifier(loose, s.fetch).sendMessage('x');
+    assert.equal(r.ok, false); assert.match(r.error!, /mode 600/);
+    assert.equal(s.seen.length, 0);
+  } finally { rmSync(loose, { recursive: true, force: true }); }
+  assert.deepEqual(parseRpc('event: message\ndata: {"jsonrpc":"2.0",\ndata: "id":3,"result":1}\n\n', 'text/event-stream', 3), { jsonrpc: '2.0', id: 3, result: 1 });
 });
