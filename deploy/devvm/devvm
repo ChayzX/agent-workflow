@@ -134,7 +134,7 @@ def save_json(path, payload):
 
 def guest_ssh(lease, key=None, quiet=False):
     folder = LEASES / lease["id"]
-    if not KEY.fullmatch(lease.get("host_key") or "") or not 22400 <= lease["port"] <= 22407:
+    if not KEY.fullmatch(lease.get("host_key") or "") or not 22400 <= lease["port"] <= 22415:
         raise RuntimeError("Windows returned invalid guest SSH metadata")
     name = "adev-" + lease["id"]
     proxy = shlex.join(windows_ssh() + ["-W", f'127.0.0.1:{lease["port"]}', host_config()["target"]])
