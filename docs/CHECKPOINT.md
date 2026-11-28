@@ -1,7 +1,85 @@
 # Build checkpoint (founding Engineering Director log)
 
 This file is the durable hand-off for the session building this platform. Update it at each
-milestone boundary. Scheduled auto-resume reads "Next executable actions".
+milestone boundary.
+
+## NEEDS THE OPERATOR NOW (control-plane move, 2026-11-28)
+1. **DHCP reservation** for the new control-plane host's LAN address (router). The gaming PC pins the controller by
+   address (`from=`, `AllowUsers`, firewall rule), so a DHCP change would lock it out.
+2. **Gaming PC, admin PowerShell: transitional re-point** (adds the new controller address next to Chasebot's in
+   `controller.keys` `from=`, sshd `AllowUsers` and firewall rule `AIDevVM-Chasebot-SSH`; backups kept; `sshd -t`
+   checked before restart). Chasebot's address is removed later, in the same admin sitting as the egress setup.
+3. **Decision: VM-to-VM traffic** on the pool's dedicated host-only segment (see "Egress design" below).
+
+## Control-plane move to the new host (operator authorizations of 2026-11-28; all actions logged)
+- 0a. Created Linux user `orchestrator` (no sudo, no extra groups), home on the internal NVMe disk, mode 700.
+  Verified: `sudo` needs a password; cannot read the operator's home (holds kube config and Pantry Bot SSH keys),
+  other users' homes, or the local k3s kubeconfig. Denied `orchestrator` via ACL on `/etc/rancher` and on the backup
+  directory holding an old Oracle cluster kubeconfig (both files world-readable; files themselves left untouched).
+- Added a dedicated migration SSH key for the operator's account on Chasebot (operator installed the public key).
+- 0c. Copied from Chasebot (tar over SSH, modes preserved, contents never printed): ORCH_HOME config.json, secrets/*,
+  data/orchestrator.db; devvm controller state (windows_ed25519/.pub, windows_known_hosts, config.json); Modmallow
+  goal files. Staging copies shredded. Chasebot copies left in place.
+- 0f. Chasebot's secrets/github-token was empty. Operator created a dedicated classic PAT (scopes repo, workflow,
+  project) and installed it as `orchestrator`; verified HTTP 200 and scopes without printing it.
+- 0b. As `orchestrator`: Node v22.23.5 (official tarball, SHA256 verified), Claude Code 2.1.332 (official
+  installer), codex-cli 0.172.0 (npm). Cloned the repo at origin/main fee706e; `npm ci` and `npm run build` pass.
+- 0d (partial). Orchestrator config `vm.command` and `vm.egressProxy`, and devvm `proxy`, re-pointed at the new host
+  (backups `*.bak-<timestamp>`). `devvm` from main (16-port fix) installed for `orchestrator`. Windows side pending
+  (operator item 2).
+- 1. Codex's local work landed through independent review:
+  - PR #70 (16-port controller fix + `npm run test:devvm`): APPROVE at 66f1a0c, merged 77ae586.
+  - PR #71 (AgentRing notifier, rewritten without the MCP SDK dependency; calls hard-capped client-side at
+    `notify.maxCallSeconds`, every sent call billed at the cap; `notify-test`): REQUEST_CHANGES (in-flight sends not
+    counted against quotas, plus 7 lower findings), all fixed, APPROVE at b801ae5, merged 377552e.
+  - Full suite on the new host (Node 22.23.5): main 110 tests / 106 pass / 0 fail / 4 skipped (78 s); PR #71 head
+    116 / 112 / 0 / 4. Skips are environment-only (no bubblewrap; `unshare --net` not permitted for the user). The
+    earlier Chasebot timeout did not reproduce on the internal NVMe disk.
+
+## Egress design (step 2, in progress)
+`Set-EgressFirewall.ps1` blocks the VirtualBox binaries for every VM, including the operator's personal VMs, so it
+cannot be scoped to the pool. Chosen direction (Codex's host-only option, hardened):
+- the pool's VMs get a NEW dedicated host-only adapter (never the original or the lab adapter), static guest IPs,
+  Windows forwarding off, and ONE inbound Block rule on that adapter for all protocols: guests cannot open any
+  connection to the host, LAN, internet or each other's host;
+- guests reach the egress proxy only through an `ssh -R` forward inside the controller's own management SSH
+  connection (one ControlMaster per lease); the proxy then listens on the controller's loopback only;
+- Windows sshd `PermitOpen` lists the guests' `IP:22`; host.py refuses to start a VM if the adapter, the rule or
+  forwarding-off is missing.
+Open: VM-to-VM on the shared segment (operator decision); not started on Windows.
+
+## Unverified
+- `wake_acceptance.py`: skipped by operator instruction (passed before the upgrade).
+- Everything hardware-side after the move: gate-smoke, acceptance, egress acceptance, image-build.
+
+---
+
+## Overnight run 2026-11-28 (hand-off: Tasks 1–4; operator asleep)
+Auto-resume: hourly scheduled task "Overnight auto-resume (agent-workflow)" (this session's). Delete it when the
+overnight work is done. The morning checklist is `docs/MORNING.md` on branch `claude/agent-workflow-overnight-n8eepf`.
+
+| Task | Branch / PR | State |
+|---|---|---|
+| 1. devvm backend onto 0.1.1 | `claude/devvm-backend`, PR #65 | **Merged** 837fe1e after 3 review rounds (APPROVE at 90bc9e3). Low follow-ups carried into Task 2: re-check `--status-file` support on unblock; allow-marker window only for >4000-char lines; "ssh 0 but no status" = gate error. Hardware checks pending (operator). |
+| 2. agent sessions in VMs | PR #66 | **Merged** 080e819 after 3 review rounds (APPROVE at f7be2b1). Real-host checks pending (operator). |
+| 3. notifications / agentring | PR #67 | **Merged** a93c54e after 3 review rounds (APPROVE at f35034a). Channel waits for the agentring answer. |
+| 4. release 0.1.2 | PR #68 | **Merged** fee706e (APPROVE at 45aaf63). ZIP sha256 41c533ab27931d1748c150c253ae9b5eaf0987db19ac6550688fa64008dc4324. Not published (needs approval). |
+| Morning checklist | `docs/MORNING.md` on this branch | Final. Hardware checks tracked in issue #69. Overnight auto-resume task deleted. |
+
+Operator answers (2026-11-28, after the overnight run):
+- agentring config is per computer; the operator will have an agent copy it to Chasebot. Build the Notifier adapter
+  from that copy (credentials into ORCH_HOME/secrets, mode 600; never into VMs).
+- Quiet hours: Central time (America/Chicago, the default) confirmed.
+- Shared credentials across VMs: option (a), accept as built (vm.codexAuthWriteBack stays false).
+- Public history of claude/devvm-vm-gates: leave it (no rewrite).
+- GitHub Release 0.1.2: approved in principle ("sure"); publish once part C of MORNING.md passes unless told "now".
+- Still open: egress allowlist additions and Pantry Bot hosts (A3), Tailscale (A9), the project plan (A5).
+
+Key facts found tonight:
+- Smoke gate 1: a fresh netns `/proc/net/route` is empty on current kernels (no header), so "1 line" is wrong.
+- Claude `setup-token`: documented 1-year token for Pro/Max via CLAUDE_CODE_OAUTH_TOKEN; concurrent multi-machine
+  use not documented. Codex: copying auth.json to a headless machine is documented; Codex refreshes tokens itself;
+  concurrent use and refresh-token rotation are not documented. Both are operator questions in MORNING.md.
 
 ## Current milestone (updated 2026-11-28 06:00 UTC)
 - The operator verification ran on real infrastructure (Ubuntu 24.04 VM, systemd, live GitHub `ChayzX/orch-acceptance`,
