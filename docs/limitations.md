@@ -64,7 +64,7 @@ Stated plainly so nothing is over-claimed. See `docs/acceptance-matrix.md` for w
 
 ## Agent VMs and the VM backend (0.1.2)
 - **Not run on the real gaming PC yet.** Everything about agent VMs is tested against a fake `devvm` only. The Windows
-  scripts (`Set-EgressFirewall.ps1`, the `renew`/`capture` operations, `image-build`) and the egress acceptance run
+  scripts (`Set-PoolNetwork.ps1`, the `renew`/`capture` operations, `image-build`) and the egress acceptance run
   are unverified until the operator runs them.
 - **Credential sharing across VMs is not documented by the vendors.** Claude's `setup-token` token and a copied Codex
   `auth.json` are used by several VMs at once. Neither vendor documents concurrent use or (for Codex) refresh-token

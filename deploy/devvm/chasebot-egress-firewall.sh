@@ -1,18 +1,18 @@
 #!/bin/sh
-# Chasebot side of the agent-VM egress path: only the gaming PC may use the egress proxy port.
-# Run as root on Chasebot:  sh chasebot-egress-firewall.sh <gaming-pc-ip> [proxy-port]
-# Creates (or replaces) the nftables table "orch_egress". Persist it with your distribution's nftables service.
+# Control-plane side of the agent-VM egress path. Guests reach the egress proxy only through the SSH tunnel the
+# controller opens to them (ssh -R), so the proxy is used from this host's loopback and nothing else may reach it.
+# Run as root on the control-plane host:  sh chasebot-egress-firewall.sh [proxy-port]
+# Creates (or replaces) only the nftables table "orch_egress"; other tables (docker, k3s, ...) are not touched.
+# Persist it with your distribution's nftables service, or re-run it at boot.
 set -eu
-pc=${1:?usage: chasebot-egress-firewall.sh <gaming-pc-ip> [proxy-port]}
-port=${2:-3128}
-echo "$pc" | grep -Eq '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' || { echo "not an IPv4 address: $pc" >&2; exit 2; }
+port=${1:-3128}
+echo "$port" | grep -Eq '^[0-9]{1,5}$' || { echo "not a port: $port" >&2; exit 2; }
 nft delete table inet orch_egress 2>/dev/null || true
 nft -f - <<NFT
 table inet orch_egress {
   chain input {
     type filter hook input priority -10; policy accept;
-    tcp dport $port ip saddr != $pc drop
-    tcp dport $port meta nfproto ipv6 drop
+    tcp dport $port iif != "lo" drop
   }
 }
 NFT

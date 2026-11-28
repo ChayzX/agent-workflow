@@ -43,14 +43,22 @@ For a shell-free script, save the lease ID before provisioning and call `destroy
   clipboard sharing and drag-and-drop are off. **`devvm pause` is the operator's manual control for gaming**: it closes
   admission (existing leases keep running; destroy them to free everything). Nothing pauses automatically. While paused
   or full, the orchestrator's work stays queued in its database and resumes when admission reopens.
-- Windows SSH accepts only Chasebot's Ed25519 key from `<chasebot-ip>`, uses a forced management command, and permits
-  forwarding only to the pool's loopback SSH ports. Each guest has a separate disk, NAT interface and SSH host key.
-- **Egress: guests reach only the Chasebot egress proxy.** `Set-EgressFirewall.ps1` adds Windows Firewall Block rules
-  on the VirtualBox VM processes for every destination except `<chasebot-ip>:<proxy-port>` (LAN, router, this PC,
-  Chasebot's other ports, Pantry Bot, the internet). The NAT DNS relay and host resolver are off, so guests resolve
-  nothing themselves. `chasebot-egress-firewall.sh` lets only the gaming PC use the proxy port. The proxy
-  (`orchestrator egress-proxy`) allows only allowlisted host names and refuses any name that resolves to a private,
-  loopback or link-local address. Prove every refusal with `egress_acceptance.py`.
+- Windows SSH accepts only the controller's Ed25519 key from `<controller-ip>`, uses a forced management command, and
+  permits forwarding only to the pool guests' SSH ports. Each guest has a separate disk, pool address and SSH host key.
+- **Isolation: only the pool is confined; other VirtualBox VMs are untouched.** `Set-PoolNetwork.ps1` creates one
+  dedicated host-only adapter for the pool (never modifying existing adapters), with forwarding, IPv6 and file sharing
+  off, and one inbound Block rule on that adapter for every protocol: a guest cannot open a connection to the PC, and
+  Windows routes nothing onward, so it reaches no LAN host, router, internet, DNS or Pantry Bot. Guests have a static
+  address, no gateway and no resolver. `host.py` refuses to start a VM unless the adapter, its address, the rule and
+  forwarding-off are all in place (checked on every provision). Guests on the shared pool segment can reach each
+  other; every guest holds the same provider credential copies, so this exposes nothing a guest does not already have.
+- **Egress: guests reach only the egress proxy, through the controller.** Each lease has one SSH ControlMaster on the
+  controller that reverse-forwards the guest's `127.0.0.1:3128` to the proxy (`ssh -R`). It is opened at provision
+  and closed at destroy, and every session to the guest multiplexes over it. Guests sshd allows only that one
+  listener. The proxy (`orchestrator egress-proxy`) listens on the controller's loopback; `chasebot-egress-firewall.sh`
+  drops every non-loopback connection to its port. It allows only allowlisted host names and refuses IP literals and
+  any name that resolves to a private, CGNAT, loopback or link-local address. Prove every refusal with
+  `egress_acceptance.py`.
 - Chasebot's `<service-user>` account is the trusted controller boundary and can manage every lease.
 - Windows holds an idle-sleep request while leases exist. The orchestrator keeps leases only while work needs them,
   so the PC can sleep when idle. A user-initiated sleep, shutdown, or power loss can interrupt work; the orchestrator
@@ -101,10 +109,10 @@ Manual check from a scratch repository on Chasebot: `sh deploy/devvm/gate-smoke.
 {
   "security": { "agentBackend": "devvm", "gateBackend": "devvm" },
   "supervisor": { "maxConcurrentAgents": 6 },
-  "vm": { "command": "/home/<service-user>/.local/bin/devvm", "egressProxy": "http://<chasebot-ip>:3128",
+  "vm": { "command": "/home/<service-user>/.local/bin/devvm", "egressProxy": "http://127.0.0.1:3128",
           "agent": { "cpus": 4, "ramMib": 8192, "diskGib": 32, "ttlMinutes": 240, "renewBeforeMin": 45 },
           "review": { "cpus": 2, "ramMib": 4096, "diskGib": 24 }, "warmPool": 1, "maxLeases": 4 },
-  "egress": { "allowClients": ["<gaming-pc-ip>"] }
+  "egress": { "listen": "127.0.0.1", "allowClients": ["127.0.0.1"] }
 }
 ```
 
@@ -142,12 +150,16 @@ The Windows program is in `C:\ProgramData\AIDevVM`. With the desktop worker, its
 
 Under NEM, a fresh guest takes about 2.5 minutes to finish first boot and cloud-init, and longer when several boot at once. `devvm provision` waits up to 7 minutes (capped at the lease's expiry). The orchestrator backend adds a 20-minute VM lifecycle allowance (wake, provisioning, first boot) on top of each gate's `timeout_sec`, and gives `devvm` two minutes after SIGTERM to destroy its lease. The Debian base disk is shared read-only as the source for independent full clones. Check failed starts with `Get-ScheduledTaskInfo AIDevVM-Worker`, `Get-Content E:\AIDevVM-Desktop\worker.log -Tail 30`, and the Windows OpenSSH event log. Keep any lease records with cleanup errors so the reaper can retry them.
 
-5. **Egress lockdown (agent VMs).** On Windows (elevated): `Set-EgressFirewall.ps1 -ControllerAddress <chasebot-ip>`.
-   On Chasebot: `sudo sh deploy/devvm/chasebot-egress-firewall.sh <gaming-pc-ip>`, set `egress.allowClients` to
-   `["<gaming-pc-ip>"]` in `$ORCH_HOME/config.json`, and start `orchestrator-egress.service`. Then run
-   `python3 deploy/devvm/egress_acceptance.py --proxy http://<chasebot-ip>:3128 --chasebot <chasebot-ip> --gateway <router-ip> --pc <gaming-pc-ip> --deny-host <pantry-bot-host> ...`
+5. **Pool isolation and egress (agent VMs).** On Windows, copy `host.py` and `main.tf` to `C:\ProgramData\AIDevVM`, then
+   in an elevated PowerShell in `deploy\devvm`: `.\Set-PoolNetwork.ps1 -ControllerAddress <controller-ip>` (it also
+   rewrites `PermitOpen` for the guests and restarts sshd and the worker; `-Remove` undoes it). On the controller:
+   `sudo sh deploy/devvm/chasebot-egress-firewall.sh`, set `"proxy": "http://127.0.0.1:3128"` in
+   `~/.local/share/devvm/config.json`, set `vm.egressProxy` to `http://127.0.0.1:3128` and `egress.listen` /
+   `egress.allowClients` to `127.0.0.1` / `["127.0.0.1"]` in `$ORCH_HOME/config.json`, and start
+   `orchestrator-egress.service`. Then run
+   `python3 deploy/devvm/egress_acceptance.py --controller <controller-ip> --controller-alt <controller-tailnet-ip> --gateway <router-ip> --pc <gaming-pc-ip> --deny-host <pantry-bot-host> ... --deny-ip <pantry-bot-ip> ...`
    and expect `ALL PASS`.
-6. **Base image.** `devvm image-build --proxy http://<chasebot-ip>:3128`, then enable the weekly rebuild:
+6. **Base image.** `devvm image-build` (the builder reaches the proxy through its tunnel), then enable the weekly rebuild:
    copy `devvm-image.service` and `devvm-image.timer` to `~/.config/systemd/user/` and
    `systemctl --user enable --now devvm-image.timer`.
 
