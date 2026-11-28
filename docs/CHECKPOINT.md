@@ -4,12 +4,13 @@ This file is the durable hand-off for the session building this platform. Update
 milestone boundary.
 
 ## NEEDS THE OPERATOR NOW (control-plane move, 2026-11-28)
-1. **DHCP reservation** for the new control-plane host's LAN address (router). The gaming PC pins the controller by
-   address (`from=`, `AllowUsers`, firewall rule), so a DHCP change would lock it out.
-2. **Gaming PC, admin PowerShell: transitional re-point** (adds the new controller address next to Chasebot's in
-   `controller.keys` `from=`, sshd `AllowUsers` and firewall rule `AIDevVM-Chasebot-SSH`; backups kept; `sshd -t`
-   checked before restart). Chasebot's address is removed later, in the same admin sitting as the egress setup.
-3. **Decision: VM-to-VM traffic** on the pool's dedicated host-only segment (see "Egress design" below).
+1. Gaming PC, admin PowerShell: `Set-PoolNetwork.ps1 -ControllerAddress <new-controller-ip>` once PR #72 merges.
+
+Done by the operator today: DHCP reservation for the new host; transitional re-point (both controller addresses);
+GitHub classic PAT for the orchestrator; Chasebot key for the migration.
+Operator decisions today: Modmallow repo stays **private without server-side branch protection** (GitHub Free
+refuses protection on private repos; option 3). Pool VMs **share one host-only adapter** (guest-to-guest
+reachable, documented; option a).
 
 ## Control-plane move to the new host (operator authorizations of 2026-11-28; all actions logged)
 - 0a. Created Linux user `orchestrator` (no sudo, no extra groups), home on the internal NVMe disk, mode 700.
@@ -36,6 +37,14 @@ milestone boundary.
     116 / 112 / 0 / 4. Skips are environment-only (no bubblewrap; `unshare --net` not permitted for the user). The
     earlier Chasebot timeout did not reproduce on the internal NVMe disk.
 
+- 0d (rest). Operator ran the transitional re-point on the gaming PC; `devvm reachable` and `devvm list` work from
+  the `orchestrator` account on the new host.
+- 0e. `devvm-prune.timer` enabled for `orchestrator` (linger on) and disabled on Chasebot. `devvm-image.timer` is
+  deliberately held until egress acceptance and the first image-build pass (no VM gets proxy access before).
+- 5a (prep). Created private `ChayzX/modmallow` with the unmodified canonical goal at `docs/product-goal.md`
+  (SHA-256 c6538bee…017a, checked by CI), a README and a required-to-be `ci` workflow. Branch protection: HTTP 403
+  "Upgrade to GitHub Pro or make this repository public"; operator chose to proceed without it.
+
 ## Egress design (step 2, in progress)
 `Set-EgressFirewall.ps1` blocks the VirtualBox binaries for every VM, including the operator's personal VMs, so it
 cannot be scoped to the pool. Chosen direction (Codex's host-only option, hardened):
@@ -46,7 +55,9 @@ cannot be scoped to the pool. Chosen direction (Codex's host-only option, harden
   connection (one ControlMaster per lease); the proxy then listens on the controller's loopback only;
 - Windows sshd `PermitOpen` lists the guests' `IP:22`; host.py refuses to start a VM if the adapter, the rule or
   forwarding-off is missing.
-Open: VM-to-VM on the shared segment (operator decision); not started on Windows.
+- PR #72 implements it. Security review round 1: REQUEST_CHANGES (acceptance false-PASS without an attacker route,
+  PS 5.1 native-stderr aborts, host multicast-name poisoning, preflight gaps, ordering); all fixed at c3a475f,
+  re-review pending. Not yet applied on Windows.
 
 ## Unverified
 - `wake_acceptance.py`: skipped by operator instruction (passed before the upgrade).
