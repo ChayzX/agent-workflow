@@ -18,6 +18,7 @@ import { findBwrap } from '../security/sandbox.js';
 import { checkDevVmExecutable, devvm, devvmSupportsStatusFile } from '../vm/devvm.js';
 import { EgressProxy } from '../vm/egress-proxy.js';
 import { Escalation, NullNotifier } from '../notify/escalation.js';
+import { AgentRingNotifier } from '../notify/agentring.js';
 import { exportRelease } from '../engine/release.js';
 import { collectDir, writeZip, extractZip } from '../util/zip.js';
 import { sha256 } from '../core/ids.js';
@@ -97,6 +98,7 @@ Service
   backup [--out FILE]   restore FILE   upgrade   uninstall [--purge --yes]
   self-package [--out DIR]                         Build this orchestrator's own verified release ZIP
   ack WAIT_ID                                      Acknowledge a wait: stops its message/call escalation only
+  notify-test [--call]                             Send one test message (or one short, quota-counted call) via notify.backend
   egress-proxy                                     Run the agent-VM allowlist egress proxy (systemd: orchestrator-egress)
   version
 `;
@@ -192,6 +194,13 @@ async function main(): Promise<number> {
           out(`Gate backend: devvm (${cfg.vm.command})${waiting ? ` — WAITING since ${ago(ev!.ts)}: ${ev!.message}` : ''}`);
         }
         return 0;
+      }
+      case 'notify-test': {
+        // Only a real channel: a test against 'none'/'fake' would record real usage for nothing.
+        if (cfg.notify.backend !== 'agentring') throw new Error(`notify.backend is "${cfg.notify.backend}": set it to "agentring" in config.json first`);
+        const r = await new Escalation(ctx, new AgentRingNotifier(cfg.home)).test(flags.call ? 'call' : 'message');
+        out(r.detail);
+        return r.ok ? 0 : 1;
       }
       case 'ack': {
         if (!c1 || !/^wait_[A-Za-z0-9_]+$/.test(c1)) throw new Error('usage: orchestrator ack WAIT_ID   (ids are shown by `orchestrator status` and in each message)');
