@@ -10,9 +10,10 @@ overnight work is done. The morning checklist is `docs/MORNING.md` on branch `cl
 | Task | Branch / PR | State |
 |---|---|---|
 | 1. devvm backend onto 0.1.1 | `claude/devvm-backend`, PR #65 | **Merged** 837fe1e after 3 review rounds (APPROVE at 90bc9e3). Low follow-ups carried into Task 2: re-check `--status-file` support on unblock; allow-marker window only for >4000-char lines; "ssh 0 but no status" = gate error. Hardware checks pending (operator). |
-| 2. agent sessions in VMs | `claude/agent-vms` | In progress: src/vm/pool.ts, egress proxy, firewall scripts, image build, test/agent-vm.test.ts. |
-| 3. notifications / agentring | not started | Fake notifier; DB migration v3 after Task 2's v2. |
-| 4. release 0.1.2 code | not started | Bump, CHANGELOG, self-package, clean-room check; no GitHub Release (needs approval). |
+| 2. agent sessions in VMs | `claude/agent-vms-pr`, PR #66 | Review round 1: REQUEST_CHANGES (12 findings, 2 high); all fixed in 20f4126; round 2 pending. |
+| 3. notifications / agentring | `claude/notify` (local + WIP commit, based on #66) | Engine, v3 migration, `ack`, status, dashboard page + a fix for every dashboard table (crashed since 0.1.0; verified in headless Chromium); 6 tests pass. Open PR after #66 merges (merge main in first). |
+| 4. release 0.1.2 code | not started | After #66 and Task 3 merge. No GitHub Release without approval. |
+| Morning checklist | `docs/MORNING.md` on this branch | Draft written; finalize at the end. |
 
 Key facts found tonight:
 - Smoke gate 1: a fresh netns `/proc/net/route` is empty on current kernels (no header), so "1 line" is wrong.
