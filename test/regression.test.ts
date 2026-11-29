@@ -489,6 +489,33 @@ test('PR #61 review #1: unblock re-runs dependency resolution (a dependent never
   } finally { h.cleanup(); }
 });
 
+test('live finding (Modmallow): an operator can reopen a blocked decision; dependency-blocked items return to backlog', async () => {
+  const h = makeHarness(demoBehaviour());
+  try {
+    const p0 = newDemoProject(h, DEMO_GOAL);
+    const wf = h.sup.workflow;
+    await drive(h, () => wf.store.workItems(p0.id).length >= 2, p0.id, { maxTicks: 400 });
+    const [w1, w2] = wf.store.workItems(p0.id);
+    const now = h.ctx.clock.now();
+    h.ctx.db.run("INSERT INTO decisions(id, project_id, key, title, problem, alternatives, status, round, max_rounds, consequences, created_at, updated_at) VALUES ('dec_reopen', ?, 'D-099', 't', 'p', '[]', 'blocked', 3, 2, ?, ?, ?)",
+      p0.id, JSON.stringify({ decideAttempt: 2 }), now, now);
+    h.ctx.db.run("UPDATE work_items SET status='blocked', status_reason='dependency D-099 is blocked or cancelled' WHERE id=?", w1!.id);
+    h.ctx.db.run("UPDATE work_items SET status='blocked', status_reason='external: needs a vendor account' WHERE id=?", w2!.id);
+    const proj = wf.store.project(p0.id)!;
+    assert.equal(wf.unblock(proj, 'D-099', 'Resolutions cite objection IDs now.', 'operator'), 'ok');
+    const d = wf.store.decisionByKey(p0.id, 'D-099')!;
+    assert.equal(d.status, 'deciding');
+    assert.equal(d.round, 4, 'a new round, so earlier decide tasks are not reused');
+    assert.equal(d.consequences, '{}');
+    assert.match(d.proposal ?? '', /Operator guidance \(operator\): Resolutions cite/);
+    assert.equal(wf.store.workItem(w1!.id)!.status, 'backlog', 'dependency-blocked item released');
+    assert.equal(wf.store.workItem(w2!.id)!.status, 'blocked', 'other blocks untouched');
+    assert.ok(h.ctx.db.get("SELECT 1 FROM audit_log WHERE action='decision.reopen'"), 'audited');
+    assert.equal(wf.unblock(proj, 'D-099', 'again', 'operator'), 'D-099 is deciding, not blocked');
+    assert.equal(wf.unblock(proj, 'D-404', 'x', 'operator'), 'no decision D-404');
+  } finally { h.cleanup(); }
+});
+
 test('PR #61 review #2/#5/#7: cancel refused once integration starts; block never revives a cancelled item; limits restart after unblock', async () => {
   const h = makeHarness(demoBehaviour());
   try {

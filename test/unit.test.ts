@@ -392,3 +392,16 @@ test('capacity (PR #63 review N5): an early probe answering "limited" without a 
   assert.equal(after.backoff_level, est.backoff_level, 'backoff not escalated twice');
   db.close();
 });
+
+test('debate: security resolutions match by cited objection ID, not only by quoted text', async () => {
+  const { unresolvedAfter, objectionId } = await import('../src/engine/debate.js');
+  const sec = ['Keep ingress trust and session separation as release gates.', 'Browser-bound OAuth state addresses callback correlation.'];
+  // Live case (Modmallow D-004): the owner paraphrased every objection, so the text match failed.
+  const paraphrased = [{ objection: 'Creator and staff sessions could cross trust boundaries', resolution: 'Separate __Host- cookies per origin.' },
+    { objection: 'Public sign-in could permit OAuth request forgery', resolution: 'State bound to the browser session.' }];
+  assert.deepEqual(unresolvedAfter(sec, paraphrased), sec);
+  assert.deepEqual(unresolvedAfter(sec, paraphrased.map((r, i) => ({ ...r, objection: `${objectionId(i)}: ${r.objection}` }))), []);
+  assert.deepEqual(unresolvedAfter(sec, [{ objection: 'S1', resolution: '  ' }, { objection: sec[1], resolution: 'quoted' }]), [sec[0]], 'blank resolution does not count; quoted text still does');
+  assert.deepEqual(unresolvedAfter(sec, [{ objection: '', resolution: 'resolves nothing' }]), sec, 'an empty citation resolves nothing');
+  assert.deepEqual(unresolvedAfter(Array.from({ length: 10 }, (_, i) => `o${i}`).slice(0, 1), [{ objection: 'S10', resolution: 'x' }]), ['o0'], 'S10 is not S1');
+});

@@ -85,7 +85,7 @@ Projects
   start --goal GOAL.md --repo <owner/name|path|new> [--name N] [--mode github|local]
   status [project]                                 Verified requirement coverage, work, agents, blockers
   pause|resume|stop [project]
-  unblock ITEM [project] --note TEXT               Return a blocked work item to ready, with guidance (audited)
+  unblock ITEM|D-n [project] --note TEXT          Return a blocked work item to ready, or reopen a blocked decision (audited)
   cancel ITEM [project] --note TEXT                Descope a work item (operator decision, audited)
   tasks [project]   messages [project]   decisions [project]
   logs [--project P] [--follow] [--limit N]

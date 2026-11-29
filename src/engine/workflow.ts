@@ -209,6 +209,7 @@ export class Workflow {
    * before work restarts. Investigation, remediation and merge-retry limits restart from here.
    */
   unblock(p: ProjectRow, key: string, note: string, by: string): string {
+    if (/^D-\d+$/i.test(key)) return this.reopenDecision(p, key.toUpperCase(), note, by);
     const w = this.store.workItemByKey(p.id, key);
     if (!w) return `no work item ${key}`;
     if (w.status !== 'blocked') return `${key} is ${w.status}, not blocked`;
@@ -220,6 +221,32 @@ export class Workflow {
     this.ctx.events.audit(by, 'workitem.unblock', { projectId: p.id, target: w.key, detail: { note } });
     this.ctx.events.emit('workitem.unblocked', `${w.key} unblocked by ${by}: ${note}`, { projectId: p.id });
     if (p.status === 'blocked') this.store.setProjectStatus(p.id, 'active', `${w.key} unblocked by ${by}`);
+    return 'ok';
+  }
+
+  /**
+   * Operator override for a blocked decision: a fresh decide attempt in a new round (so earlier attempts' tasks are not
+   * reused), with the note passed to the decision owner. Items blocked only because a dependency was blocked return to
+   * `backlog`; dependency resolution re-blocks any whose dependency is still blocked.
+   */
+  private reopenDecision(p: ProjectRow, key: string, note: string, by: string): string {
+    const d = this.store.decisionByKey(p.id, key);
+    if (!d) return `no decision ${key}`;
+    if (d.status !== 'blocked') return `${key} is ${d.status}, not blocked`;
+    const proposal = `${d.proposal ?? ''}\nOperator guidance (${by}): ${note}`.slice(-6000);
+    const changed = this.ctx.db.run("UPDATE decisions SET status='deciding', round=round+1, consequences='{}', proposal=?, updated_at=? WHERE id=? AND status='blocked'",
+      proposal, this.ctx.clock.now(), d.id);
+    if (!changed.changes) return 'state changed concurrently; retry';
+    let released = 0;
+    for (const w of this.store.workItems(p.id, ['blocked'])) {
+      if (!(w.status_reason ?? '').startsWith('dependency ')) continue;
+      if (!this.store.transition(w.id, ['blocked'], 'backlog', {}, `dependency re-check: ${key} reopened by ${by}`)) continue;
+      for (const rk of json<string[]>(w.requirement_keys, [])) if (this.store.requirement(p.id, rk)?.status === 'blocked') this.store.setRequirementStatus(p.id, rk, 'open', [{ unblocked: w.key, by, reopened: key }], null);
+      released++;
+    }
+    this.ctx.events.audit(by, 'decision.reopen', { projectId: p.id, target: key, detail: { note, released } });
+    this.ctx.events.emit('decision.reopened', `${key} reopened by ${by} (${released} dependent item(s) back to backlog): ${note}`, { projectId: p.id });
+    if (p.status === 'blocked') this.store.setProjectStatus(p.id, 'active', `${key} reopened by ${by}`);
     return 'ok';
   }
 

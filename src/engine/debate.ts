@@ -79,7 +79,10 @@ export class DebateEngine {
   /** Render the decision record for prompts (bounded). */
   render(d: DecisionRow): string {
     const pos = this.positions(d.id).map((p) => `- [r${p.round} ${p.phase}] ${p.stance} (${p.provider ?? '?'}): ${p.summary}\n  objections: ${json<Array<{ text: string; security_critical: boolean }>>(p.objections, []).map((o) => `${o.security_critical ? '[SECURITY] ' : ''}${o.text}`).join(' | ') || 'none'}`);
-    return [`Key: ${d.key}`, `Title: ${d.title}`, `Problem: ${d.problem}`, `Alternatives considered: ${json<string[]>(d.alternatives, []).join('; ') || '(to be proposed)'}`,
+    // Open security objections come before the (possibly truncated) positions, each with the ID a resolution must cite.
+    const sec = this.unresolvedSecurityObjections(d);
+    const open = sec.length ? `Open security-critical objections (cite the ID at the start of security_resolutions[].objection):\n${sec.map((o, i) => `${objectionId(i)}: ${o}`).join('\n')}` : '';
+    return [`Key: ${d.key}`, `Title: ${d.title}`, open, `Problem: ${d.problem}`, `Alternatives considered: ${json<string[]>(d.alternatives, []).join('; ') || '(to be proposed)'}`,
       d.proposal ? `Proposal: ${d.proposal}` : '', pos.length ? `Positions:\n${pos.join('\n')}` : ''].filter(Boolean).join('\n').slice(0, 12_000);
   }
 
@@ -135,7 +138,7 @@ export class DebateEngine {
       case 'debate_decide': {
         const sec = this.unresolvedSecurityObjections(d);
         const res = (out.security_resolutions ?? []) as Array<{ objection: string; resolution: string }>;
-        const unresolved = sec.filter((o) => !res.some((r) => r.resolution?.trim() && (r.objection?.toLowerCase().includes(o.toLowerCase().slice(0, 30)) || o.toLowerCase().includes((r.objection ?? '').toLowerCase().slice(0, 30)))));
+        const unresolved = unresolvedAfter(sec, res);
         if (unresolved.length) {
           const meta = json<{ decideAttempt?: number }>(d.consequences, {});
           const attempt = (meta.decideAttempt ?? 0) + 1;
@@ -161,4 +164,18 @@ export class DebateEngine {
     const pos = this.positions(d.id);
     return `# ${d.key}: ${d.title}\n\nStatus: Accepted\n\n## Context\n${d.problem}\n\n## Options\n${json<string[]>(d.alternatives, []).map((a) => `- ${a}`).join('\n')}\n\n## Decision\n${d.outcome}\n\n## Rationale\n${d.rationale}\n\n## Consequences\n${json<string[]>(d.consequences, []).map((c) => `- ${c}`).join('\n')}\n\n## Review\n${pos.map((p) => `- ${p.phase} r${p.round} (${p.provider}): ${p.stance} — ${p.summary}`).join('\n')}\n`;
   }
+}
+
+/** Stable ID of the i-th open security-critical objection, as rendered for the decision owner. */
+export function objectionId(i: number): string { return `S${i + 1}`; }
+
+/** Objections without a non-empty resolution, matched by cited ID (S1, S2, ...) or, as before, by quoted text. */
+export function unresolvedAfter(sec: string[], res: Array<{ objection?: string; resolution?: string }>): string[] {
+  return sec.filter((o, i) => !res.some((r) => {
+    if (!r.resolution?.trim()) return false;
+    const cited = r.objection ?? '';
+    if (!cited.trim()) return false; // an empty citation resolves nothing
+    if (new RegExp(`\\b${objectionId(i)}\\b`).test(cited)) return true;
+    return cited.toLowerCase().includes(o.toLowerCase().slice(0, 30)) || o.toLowerCase().includes(cited.toLowerCase().slice(0, 30));
+  }));
 }
