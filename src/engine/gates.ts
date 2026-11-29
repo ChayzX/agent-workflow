@@ -41,6 +41,7 @@ export async function runGates(ctx: Ctx, opts: { projectId: string; workItemId: 
 
   for (const g of opts.gates) {
     const started = ctx.clock.now();
+    ctx.events.emit('gates.step', `${opts.scope} gate ${g.name} started on ${opts.commit.slice(0, 8)}`, { projectId: opts.projectId });
     const timeoutMs = (g.timeout_sec ?? 900) * 1000;
     const r = prepared ? await runVmCommand(ctx.cfg.vm.command!, prepared, g.command, ctx.cfg.security.gateNetwork, timeoutMs, ctx.cfg.vm.gate)
       : await runSandboxed(

@@ -219,6 +219,10 @@ export function overview(ctx: Ctx, store: Store) {
   return {
     now: ctx.clock.now(),
     supervisor: ctx.db.meta('supervisor_instance') ?? null,
+    heartbeatAt: Number(ctx.db.meta('supervisor_heartbeat') ?? 0) || null,
+    lastEventAt: ctx.db.get<{ ts: number }>('SELECT ts FROM events ORDER BY id DESC LIMIT 1')?.ts ?? null, // rowid order: no scan
+    jobs: ctx.db.all<{ value: string }>("SELECT value FROM meta WHERE key LIKE 'job:%'").map((r) => json<{ projectId: string; label: string; startedAt: number }>(r.value, { projectId: '', label: '?', startedAt: 0 })),
+    runningTasks: ctx.db.all<{ kind: string; role: string; provider: string | null }>("SELECT kind, role, provider FROM tasks WHERE status='running'"),
     projects: store.projects().map((p) => ({
       id: p.id, name: p.name, status: p.status, reason: p.status_reason, mode: p.repo_mode, repo: p.repo_source, created_at: p.created_at,
       coverage: coverage(store, p.id),
