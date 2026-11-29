@@ -146,6 +146,8 @@ export function defaultConfig(home = defaultHome()): Config {
         'api.anthropic.com', 'statsig.anthropic.com', 'chatgpt.com', '.chatgpt.com', 'api.openai.com', 'auth.openai.com',
         // Package registries
         'registry.npmjs.org', 'pypi.org', 'files.pythonhosted.org', 'deb.debian.org', 'security.debian.org',
+        // Node.js release tarballs: `devvm image-build` installs Node 22 with `n` (Debian 13 ships Node 20, Claude Code needs 22)
+        'nodejs.org',
       ],
       denyHosts: [], allowPorts: [443, 80], allowClients: [], cacheDir: null, cacheMaxMb: 4096,
     },
