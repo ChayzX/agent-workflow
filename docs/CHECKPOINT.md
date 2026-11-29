@@ -3,21 +3,36 @@
 This file is the durable hand-off for the session building this platform. Update it at each
 milestone boundary.
 
-## HAND-OFF (2026-11-28 18:37 CST): explicit-identity regression fixed; hardware reruns active
-- PR #73 merged as 0cf5b91 after a separate reviewer APPROVED exact head
-  3ece26f8254a7ee8e5983f95f8f26d58b81e615b. The reviewer independently passed build,
-  typecheck, 16 devvm tests and the full Node 22.23.5 suite (112 pass, 0 fail, 4 environment skips).
-- Confirmed regression: an explicit SSH identity reused the lease's authenticated tunnel.
-  Explicit identities now disable multiplexing and authenticate afresh. Regression test failed before the fix.
-- Runtime checkout is clean on origin/main at 0cf5b91; installed controller updated after backups.
-- Original smoke finished 2 PASS / 2 cloud-init timeouts. Original acceptance booted both guests and
-  verified resources, then failed the wrong-key assertion; cleanup completed with no remaining leases.
-- Smoke rerun is active; its first gate now passes. Full rerun results remain pending.
-- The operator's Windows scheduled-task result 267009 means the worker is running; no worker-log text
-  was supplied. The original guest SSH failure was observed directly, but its root cause is unverified.
-- Steps 3b through 6 remain pending. The image timer is not installed. The transient egress service
-  remains active. Wake acceptance remains UNVERIFIED by operator instruction.
-- Continue with the prior hand-off's authorizations and step ordering below.
+## HAND-OFF (2026-11-28 20:32 CST): step 3a PASS; image build running
+- PR #73 merged as 0cf5b91 after independent APPROVE at
+  3ece26f8254a7ee8e5983f95f8f26d58b81e615b. Explicit SSH identities now authenticate
+  afresh instead of reusing the lease tunnel. Reviewer: build/typecheck/16 devvm tests pass;
+  full Node 22.23.5 suite: 112 pass, 0 fail, 4 environment skips.
+- PR #74 merged as 402480e after independent APPROVE at
+  29b6df8520ceb82019fdc607103b1cc3a50df154. Acceptance uses the configured CPU pool budget
+  instead of a fixed four-CPU request. Reviewer: build/typecheck/18 devvm tests pass;
+  full Node suite again 112 pass, 0 fail, 4 environment skips.
+  Limitation: this probe requires the total CPU budget to fit the per-lease CPU range;
+  current budget 22 and range maximum 32 satisfy it.
+- Runtime checkout is clean on origin/main at 402480e15b8afe029779d925f8936a5d2c87f742.
+  Controller installed after backups. All GitHub writes used the operator account's credentials.
+- Step 3a COMPLETE: gate-smoke 4/4 PASS, exit 0. Acceptance exit 0: both guests' Debian version,
+  CPU/RAM/disk, file and SSH-key isolation, CPU overcommit rejection, and Windows expiry reaping
+  passed. Confirmed no remaining leases before image build.
+- Raw evidence in the runtime account's evidence directory: gate-smoke-raw.txt,
+  acceptance-raw.txt, egress-acceptance-raw.txt (124/124 ALL PASS); prior failed runs backed up.
+  Raw evidence MUST be redacted and secret-scanned before publication.
+- Step 3b RUNNING: devvm image-build; output image-build-raw.txt. Installed the missing
+  provision-guest.sh from reviewed main before starting. Image capture retains the previous image.
+  Do not enable the image timer until this first build succeeds.
+- The operator's Windows task result 267009 means running. Original cloud-init timeouts did
+  not recur during the successful smoke and acceptance reruns; original root cause remains unverified.
+- Still pending: finish 3b, 3c redacted evidence PR and issue #69, persist ONLY orch_egress nft
+  table; step 4 service/doctor/one message + one call/dashboard; step 5 Modmallow; step 6 release.
+  The transient egress service remains active. Wake acceptance remains UNVERIFIED by instruction.
+- Read the prior hand-off and operator rules below. Keep backup-before-change, independent
+  exact-head review before every main merge, public-data redaction, no API-key billing,
+  and all protected-resource exclusions. Runtime operations run as the isolated runtime account.
 
 ## HAND-OFF (2026-11-28 18:05 CST): Claude paused for usage limits; Codex continues
 State at pause:
