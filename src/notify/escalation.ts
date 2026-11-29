@@ -6,6 +6,7 @@
 // tracked durably per calendar day / month (in notify.timezone). Timers and usage live in SQLite: a restart neither
 // loses nor duplicates them. The delivery channel is a Notifier (AgentRing, none, or a fake in tests).
 import type { Ctx } from '../engine/ctx.js';
+import { CAPACITY_WAIT } from '../vm/devvm.js';
 
 export interface Notifier {
   readonly name: string;
@@ -123,7 +124,8 @@ export class Escalation {
       ['security.sandbox_unavailable', 'security.sandbox_ok', 'agent sandbox unavailable'], ['security.vm_backend_unavailable', 'security.vm_backend_ok', 'VM backend unusable'],
     ] as const) {
       const ev = db.get<{ id: number; type: string; message: string }>('SELECT id, type, message FROM events WHERE type IN (?, ?) ORDER BY id DESC LIMIT 1', down, up);
-      if (ev?.type === down) this.open('backend', down, `${what}: ${ev.message}`, { blocking: true, callEligible: false });
+      // A full host (memory, vCPU or slot budget) frees itself as VMs finish: wait, but never page the operator for it.
+      if (ev?.type === down && !CAPACITY_WAIT.test(ev.message)) this.open('backend', down, `${what}: ${ev.message}`, { blocking: true, callEligible: false });
     }
     // Resolve what is no longer waiting.
     for (const w of db.all<WaitRow>('SELECT * FROM waits WHERE resolved_at IS NULL')) {

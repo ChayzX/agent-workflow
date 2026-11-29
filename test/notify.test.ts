@@ -95,6 +95,31 @@ test('escalation: an ack stops escalation for that wait only; batching puts simu
   } finally { h.cleanup(); }
 });
 
+test('live finding: a full VM host (memory, slot, VM count) waits but never pages the operator; real outages still do', async () => {
+  const { h, fake, esc } = setup(chicago(9));
+  try {
+    for (const msg of ['could not provision a VM: Lease x devvm: Aggregate ram_mib limit reached', 'devvm: unavailable: Host RAM reserve would be breached',
+      'No SSH port is available', 'Concurrent VM limit reached']) {
+      h.ctx.events.emit('vm.unavailable', `agent work is waiting for the VM host: ${msg}`, { level: 'warn' });
+      h.ctx.events.emit('gates.backend_unavailable', `quality gates are waiting for the VM backend: ${msg}`, { level: 'warn' });
+      await at(h, esc, chicago(9, 0)); await at(h, esc, chicago(9, 10));
+      assert.equal(h.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM waits WHERE kind='backend' AND resolved_at IS NULL")!.n, 0, msg);
+    }
+    assert.equal(fake.messages.length, 0, 'no text for a busy host');
+    h.ctx.events.emit('vm.unavailable', 'agent work is waiting for the VM host: Host disk reserve would be breached', { level: 'warn' });
+    await at(h, esc, chicago(9, 20));
+    assert.equal(h.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM waits WHERE kind='backend' AND resolved_at IS NULL")!.n, 1, 'disk full still needs the operator');
+    // Through the real hold path: busy first, then the host really fails, must still reach the operator.
+    const { holdGates } = await import('../src/engine/gate-backend.js');
+    holdGates(h.ctx, 'devvm: unavailable: Aggregate ram_mib limit reached');
+    await at(h, esc, chicago(9, 30));
+    assert.equal(h.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM waits WHERE ref='gates.backend_unavailable' AND resolved_at IS NULL")!.n, 0, 'busy: no wait');
+    holdGates(h.ctx, 'devvm: unavailable: Guest did not finish cloud-init before the SSH deadline');
+    await at(h, esc, chicago(9, 40));
+    assert.equal(h.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM waits WHERE ref='gates.backend_unavailable' AND resolved_at IS NULL")!.n, 1, 'a real failure after busy escalates');
+  } finally { h.cleanup(); }
+});
+
 test('escalation: informational waits (project completed) get a message, never a call; backend outages are reported and resolve', async () => {
   const { h, fake, esc } = setup(chicago(9));
   try {
