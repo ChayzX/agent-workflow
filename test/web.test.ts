@@ -24,7 +24,13 @@ test('dashboard: auth, CSRF, cookie flags, headers, limits, project API and XSS-
     assert.match(ok.headers.get('content-security-policy')!, /script-src 'self'/);
     const C = { cookie: cookie.split(';')[0]! };
     const p = newDemoProject(h, DEMO_GOAL);
+    // Liveness: the supervisor heartbeat and background jobs (gates run outside the task queue) are visible.
+    h.ctx.db.setMeta('supervisor_heartbeat', String(h.ctx.clock.now()));
+    h.ctx.db.setMeta('job:gate:wi_x', JSON.stringify({ projectId: p.id, label: 'gate W-001', startedAt: h.ctx.clock.now() }));
     const ov = (await (await fetch(`${B}/api/overview`, { headers: C })).json()) as any;
+    assert.equal(ov.heartbeatAt, h.ctx.clock.now());
+    assert.deepEqual(ov.jobs.map((j: any) => j.label), ['gate W-001']);
+    assert.ok(Array.isArray(ov.runningTasks));
     assert.equal(ov.projects[0].id, p.id);
     assert.equal(ov.projects[0].coverage.mandatory, 0);
     const det = (await (await fetch(`${B}/api/projects/${p.id}`, { headers: C })).json()) as any;

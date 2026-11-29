@@ -43,6 +43,7 @@ export class Supervisor {
   private stopped = false;
   private wakeFn: (() => void) | null = null;
   private lastCapacityTick = 0;
+  private lastHeartbeat = 0;
   private lockPath: string;
   private loopPromise: Promise<void> | null = null;
   ticks = 0;
@@ -108,6 +109,7 @@ export class Supervisor {
       gitFixes.push(...(await this.workflow.ws(p).recover().catch(() => [])));
     }
     this.ctx.db.setMeta('supervisor_instance', this.instanceId);
+    this.ctx.db.run("DELETE FROM meta WHERE key LIKE 'job:%'"); // jobs of a previous process are gone
     this.ctx.events.emit('supervisor.recovered', `recovery: requeued ${requeued} task(s), reaped ${killed} orphan process(es), ${gitFixes.length} git repair(s)`, { data: { gitFixes } });
     return { requeued, killed, gitFixes };
   }
@@ -237,6 +239,7 @@ export class Supervisor {
   // ------------------------------------------------------------ tick
   async tick(): Promise<void> {
     this.ticks++;
+    if (this.ctx.clock.now() - this.lastHeartbeat >= 10_000) { this.lastHeartbeat = this.ctx.clock.now(); this.ctx.db.setMeta('supervisor_heartbeat', String(this.lastHeartbeat)); }
     this.processCommands();
     this.applySandboxApprovals();
     const now = this.ctx.clock.now();
