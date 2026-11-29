@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -23,7 +24,7 @@ LEASE = {"id": "a" * 32, "port": 22403, "guest_ip": "10.231.0.13", "host_key": "
 
 def shutil_usage(free):
     """A stand-in for shutil.disk_usage so budget checks do not depend on the test machine's disk."""
-    return __import__("types").SimpleNamespace(total=free, used=0, free=free)
+    return types.SimpleNamespace(total=free, used=0, free=free)
 
 
 def pairs_ok(argv):

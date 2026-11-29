@@ -522,7 +522,12 @@ test('live finding (Modmallow): an operator can reopen a decide-step-blocked dec
     assert.equal(wf.unblock(proj, 'D-404', 'x', 'operator'), 'no work item or decision D-404');
     // Never reopened while the project is completing: release must not proceed with a decision back under debate.
     h.ctx.db.run("UPDATE decisions SET status='blocked', rationale='Security-critical objections lack documented resolution: y' WHERE id='dec_reopen'");
-    assert.match(wf.unblock({ ...proj, status: 'auditing' }, 'ADR-099', 'x', 'operator'), /cannot be reopened while the project is auditing/);
+    h.ctx.db.run("UPDATE projects SET status='auditing' WHERE id=?", p0.id);
+    assert.match(wf.unblock(proj, 'ADR-099', 'x', 'operator'), /cannot be reopened while the project is auditing/);
+    h.ctx.db.run("UPDATE projects SET status='paused' WHERE id=?", p0.id); h.ctx.db.setMeta(`prev_status:${p0.id}`, 'releasing');
+    assert.match(wf.unblock(proj, 'ADR-099', 'x', 'operator'), /paused \(was releasing\)/, 'a paused release still counts as releasing');
+    assert.equal(wf.store.decisionByKey(p0.id, 'ADR-099')!.status, 'blocked', 'a refused reopen writes nothing');
+    assert.equal(h.ctx.db.all("SELECT 1 FROM audit_log WHERE action='decision.reopen'").length, 1, 'no audit row for a refusal');
   } finally { h.cleanup(); }
 });
 

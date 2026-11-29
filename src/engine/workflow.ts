@@ -237,8 +237,11 @@ export class Workflow {
     if (!(d.rationale ?? '').startsWith('Security-critical objections lack documented resolution')) {
       return `${key} was blocked by ${(d.rationale ?? 'an unknown cause').slice(0, 200)}; only a decide-step block can be reopened`;
     }
-    // Completion and release must never proceed with a decision back under debate.
-    if (['auditing', 'releasing', 'completed'].includes(p.status)) return `${key} cannot be reopened while the project is ${p.status}`;
+    // Completion and release must never proceed with a decision back under debate. A paused or stopped project is
+    // judged by the status it had before (a release job keeps running after a pause).
+    const cur = this.store.project(p.id) ?? p;
+    const was = ['paused', 'stopped'].includes(cur.status) ? this.ctx.db.meta(`prev_status:${p.id}`) ?? cur.status : cur.status;
+    if (['auditing', 'releasing', 'completed'].includes(was)) return `${key} cannot be reopened while the project is ${cur.status === was ? was : `${cur.status} (was ${was})`}`;
     return this.ctx.db.tx(() => this.reopenDecisionTx(p, d, key, note, by));
   }
 
