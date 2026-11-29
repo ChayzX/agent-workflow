@@ -142,6 +142,17 @@ def validate_lease(spec, ranges=RANGES):
     return cleaned
 
 
+def disk_plan(lease_gib, image_mib):
+    """Size in MiB to grow a clone of the base image to, or None when it already is that size.
+
+    VirtualBox can only grow a cloned disk, so a lease smaller than the base image is refused up front.
+    """
+    want = lease_gib * 1024
+    if want < image_mib:
+        raise ValueError(f"disk_gib must be at least {-(-image_mib // 1024)}: the base image is larger and cannot shrink")
+    return want if want > image_mib else None
+
+
 def check_budget(new, current, limits, free_ram_mib, free_disk_gib):
     if len(current) >= limits["max_vms"]:
         raise ValueError("Concurrent VM limit reached")
@@ -349,8 +360,11 @@ class Host:
         self.preflight(net)
         lease["host_key"] = create_seed(seed, lease, self.config["ssh_keygen"], net)
         self.write_lease(lease)
-        self.vbox("clonemedium", "disk", self.image(), str(disk), "--format", "VDI", timeout=240)
-        self.vbox("modifymedium", "disk", str(disk), "--resize", str(lease["disk_gib"] * 1024))
+        base = self.base_image(lease)
+        self.vbox("clonemedium", "disk", base, str(disk), "--format", "VDI", timeout=240)
+        size = disk_plan(lease["disk_gib"], self.capacity_mib(base))
+        if size:
+            self.vbox("modifymedium", "disk", str(disk), "--resize", str(size))
         vm_options = VM_DEFAULTS | self.config.get("vm", {})
         self.vbox("modifyvm", guid, "--cpus", str(lease["cpus"]), "--memory", str(lease["ram_mib"]),
                   "--cpu-execution-cap", str(vm_options["cpu_cap"]), "--vm-process-priority", vm_options["priority"], "--accelerate-3d", "off",
@@ -414,6 +428,16 @@ class Host:
         if result.returncode:
             raise RuntimeError("Pool isolation preflight failed: " + (result.stderr.strip() or f"exit {result.returncode}")[-1500:])
 
+    def base_image(self, lease):
+        """Builders always start from the installed image, so captures never stack; other leases use the current one."""
+        return self.config["image"] if lease.get("purpose") == "image" else self.image()
+
+    def capacity_mib(self, disk):
+        match = re.search(r"^Capacity:\s+(\d+) MBytes", self.vbox("showmediuminfo", "disk", disk), re.MULTILINE)
+        if not match:
+            raise RuntimeError("VirtualBox did not report the base image capacity")
+        return int(match[1])
+
     def image(self):
         """The base disk: the latest captured image (images/current.json) if any, else the installed one."""
         pointer = self.root / "images" / "current.json"
@@ -465,6 +489,9 @@ class Host:
         return self.describe(lease)
 
     def provision(self, request):
+        if request.get("purpose") == "image":
+            # A capture becomes every lease's base and can never shrink, so builders get the smallest lease disk.
+            request = request | {"disk_gib": self.ranges()["disk_gib"][0]}
         lease = validate_lease(request, self.ranges())
         if request.get("purpose") == "image":
             lease["purpose"] = "image"
@@ -480,6 +507,7 @@ class Host:
         active = self.records()
         check_budget(lease, active, self.limits(), free_memory_mib(),
                      shutil.disk_usage(self.root).free // GIB)
+        disk_plan(lease["disk_gib"], self.capacity_mib(self.base_image(lease)))
         # A slot (historically the SSH port) fixes the guest's static address on the pool network.
         used_ports = {item["port"] for item in active}
         for port in PORTS:

@@ -2,7 +2,7 @@ import base64
 import struct
 import unittest
 
-from host import check_budget, default_limits, validate_lease
+from host import check_budget, default_limits, disk_plan, validate_lease
 
 
 def ssh_key():
@@ -26,6 +26,12 @@ class ContractTests(unittest.TestCase):
                         dict(public_key=ssh_key() + "\nPermitRootLogin yes"), dict(ttl_minutes=0)):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 validate_lease(spec(**changes))
+
+    def test_disk_plan_grows_never_shrinks(self):
+        self.assertEqual(disk_plan(12, 8192), 12288)
+        self.assertIsNone(disk_plan(8, 8192))  # same size: no resize
+        with self.assertRaisesRegex(ValueError, "at least 32"):
+            disk_plan(12, 32768)
 
     def test_budget_reserves_host_memory_and_disk(self):
         limits = dict(max_vms=3, total_cpus=6, total_ram_mib=8192, total_disk_gib=72,
