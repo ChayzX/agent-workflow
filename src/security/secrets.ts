@@ -25,6 +25,7 @@ const RULES: Array<[string, RegExp]> = [
 const FORBIDDEN_FILES = [/(^|\/)\.env$/, /(^|\/)\.env\.(?!example$|template$|sample$)[^/]+$/, /\.pem$/, /(^|\/)id_(rsa|ed25519|ecdsa)$/, /\.p12$/, /\.pfx$/, /(^|\/)auth\.json$/, /(^|\/)credentials(\.json)?$/];
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.venv', '__pycache__', 'dist', 'build', '.next', 'target']);
 const ALLOW_MARKER = /orchestrator:allow-secret|EXAMPLE|example|placeholder|dummy|fake|xxxxxxxx|<redacted>/i;
+const EXPLICIT_ALLOW_MARKER = /orchestrator:allow-secret|<redacted>/i;
 
 export function isForbiddenFile(rel: string): boolean {
   return FORBIDDEN_FILES.some((re) => re.test(rel));
@@ -51,7 +52,8 @@ export function scanText(path: string, text: string, opts: { longLines?: boolean
         // somewhere in a minified bundle); ordinary lines keep whole-line marker semantics.
         const long = line.length > 4000;
         const context = long ? piece.slice(Math.max(0, m.index - 40), m.index + m[0].length + 40) : piece;
-        if (!ALLOW_MARKER.test(context)) hits.push({ path, line: i + 1, rule, excerpt: context.trim().slice(0, 80).replace(/[A-Za-z0-9+/_-]{12,}/g, (x) => x.slice(0, 4) + '…') });
+        const allowed = long ? EXPLICIT_ALLOW_MARKER.test(context) || ALLOW_MARKER.test(m[0]) : ALLOW_MARKER.test(context);
+        if (!allowed) hits.push({ path, line: i + 1, rule, excerpt: context.trim().slice(0, 80).replace(/[A-Za-z0-9+/_-]{12,}/g, (x) => x.slice(0, 4) + '…') });
       }
       if (hits.some((h) => h.line === i + 1 && h.path === path)) break;
     }

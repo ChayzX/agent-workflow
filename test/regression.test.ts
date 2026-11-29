@@ -777,6 +777,6 @@ test('live finding (Modmallow): a plain .npmrc is not a secret; npm auth lines i
     writeFileSync(join(dir, '.npmrc'), `${'x'.repeat(5000)} //registry.npmjs.org/:_authToken=npm_realtokenvalue0123\n`);
     assert.ok(scanTree(dir).length > 0, 'a long line in .npmrc is still scanned');
     writeFileSync(join(dir, '.npmrc'), Buffer.concat([Buffer.from('//registry.npmjs.org/:_authToken=npm_realtokenvalue0123\n'), Buffer.alloc(16, 0)]));
-    assert.equal(scanTree(dir).some((h) => h.rule === 'npm-auth'), true, 'a binary-padded .npmrc is still scanned');
+    assert.equal(scanTree(dir).some((h) => h.rule === 'npm-auth-token'), true, 'a binary-padded .npmrc is still scanned');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
