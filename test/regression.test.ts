@@ -772,18 +772,20 @@ test('live finding (Modmallow): a plain .npmrc is not a secret; npm auth lines i
       '//registry.example.com/:_authToken=REALVALUE', '_authToken=REAL ;example', '_authToken=${NPM_TOKEN}"tail', '_authToken=${NPM_TOKEN} tail']) { // orchestrator:allow-secret (test fixture)
       assert.equal(auth(`fund=false\n${line}\n`), true, line);
     }
+    assert.equal(auth('fund=false\r_authToken=abc123'), true, 'a lone CR ends a line, as in npm');
     assert.equal(auth('\uFEFF_authToken=abc123\n'), true, 'BOM');
     assert.equal(auth('\u00EF\u00BB\u00BF_authToken=abc123\n'), true, 'BOM read as latin1');
     assert.equal(auth(Buffer.from('_authToken=abc123\n', 'utf16le').toString('latin1')), true, 'UTF-16 (NUL padding)');
     assert.equal(auth(`${'x'.repeat(5000)}\n_authToken=abc123\n`), true, 'after a long line');
     // References and non-credentials.
-    for (const ok of ['//registry.npmjs.org/:_authToken=${NPM_TOKEN}', '_authToken="${NPM_TOKEN}"', '_authToken=', '; _authToken=abc', '# _authToken=abc', 'always-auth=true'])
+    for (const ok of ['//registry.npmjs.org/:_authToken=${NPM_TOKEN}', '_authToken="${NPM_TOKEN}"', '_authToken=${NPM_TOKEN} ; set by CI', '_authToken=${NPM_TOKEN?}', '_authToken=', '; _authToken=abc', '# _authToken=abc', 'always-auth=true'])
       assert.equal(auth(`${ok}\n`), false, ok);
     // Outside .npmrc only real npm tokens count: common safe code is not flagged.
     for (const code of ['echo "//registry.npmjs.org/:_authToken=${{ secrets.NPM_TOKEN }}" > ~/.npmrc', '_authToken=$NPM_TOKEN', 'private _authToken = \'\';', '    _password = None'])
       assert.equal(scanText('ci/setup.sh', `${code}\n`).length, 0, code);
     assert.ok(scanText('notes.txt', `token npm_${'a1B2'.repeat(9)}\n`).some((h) => h.rule === 'npm-token'), 'npm_ tokens anywhere');
     assert.ok(scanText('.NPMRC', '_auth=dXNlcjpwYXNz\n').length > 0, 'case-insensitive .npmrc'); // orchestrator:allow-secret (test fixture)
+    assert.ok(scanText('etc/npmrc', '_authToken=abc123\n').length > 0, 'dot-less npmrc too'); // orchestrator:allow-secret (test fixture)
     writeFileSync(join(dir, '.npmrc'), Buffer.concat([Buffer.from('//registry.npmjs.org/:_authToken=npm_realtokenvalue0123\n'), Buffer.alloc(16, 0)])); // orchestrator:allow-secret (test fixture)
     assert.equal(scanTree(dir).some((h) => h.rule === 'npm-auth'), true, 'a binary-padded .npmrc is still scanned');
     assert.equal(scanTree(dir, { exhaustive: true, includeDeps: true }).some((h) => h.rule === 'npm-auth'), true, 'exhaustive release scan');

@@ -4,7 +4,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 
 export interface SecretHit { path: string; line: number; rule: string; excerpt: string }
 
-const NPMRC = /(^|\/)\.npmrc$/i;
+const NPMRC = /(^|\/)\.?npmrc$/i; // .npmrc and dot-less npmrc (e.g. a global etc/npmrc)
 
 const RULES: Array<[string, RegExp]> = [
   ['github-token', /\b(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})\b/],
@@ -117,15 +117,15 @@ export function scanDiff(diff: string): SecretHit[] {
 export function npmrcHits(path: string, text: string): SecretHit[] {
   const hits: SecretHit[] = [];
   const clean = text.replace(/^\uFEFF|^\u00EF\u00BB\u00BF/, '').replace(/\u0000/g, '');
-  clean.split(/\r?\n/).forEach((raw, i) => {
+  clean.split(/[\r\n]+/).forEach((raw, i) => { // as npm's ini parser: a lone CR also ends a line
     const line = raw.replace(/^\uFEFF/, '').trim();
     if (!line || line.startsWith(';') || line.startsWith('#')) return;
     const eq = line.indexOf('=');
     if (eq < 0) return;
     const key = line.slice(0, eq).trim().replace(/^(["'])(.*)\1$/, '$2').trim();
-    const value = line.slice(eq + 1).trim();
+    const value = line.slice(eq + 1).replace(/\s[;#].*$/, '').trim(); // npm drops inline ' ;' / ' #' comments
     if (!/_(auth|authToken|password)$/i.test(key) || !value) return;
-    if (/^(["']?)\$\{[A-Za-z_][A-Za-z0-9_]*\}\1$/.test(value)) return; // a pure environment reference
+    if (/^(["']?)\$\{[A-Za-z_][A-Za-z0-9_]*\??\}\1$/.test(value)) return; // a pure environment reference (${VAR} or ${VAR?})
     hits.push({ path, line: i + 1, rule: 'npm-auth', excerpt: `${key}=…` });
   });
   return hits;
