@@ -3,8 +3,22 @@
 This file is the durable hand-off for the session building this platform. Update it at each
 milestone boundary.
 
-## NEEDS THE OPERATOR NOW (control-plane move, 2026-11-28)
-1. Gaming PC, admin PowerShell: `Set-PoolNetwork.ps1 -ControllerAddress <new-controller-ip>` once PR #72 merges.
+## HAND-OFF (2026-11-28 18:05 CST): Claude paused for usage limits; Codex continues
+State at pause:
+- Step 2 DONE. PR #72 merged af798eb (3 security-review rounds, APPROVE at e6316df). Operator ran
+  Set-PoolNetwork.ps1 on the gaming PC (pool adapter AIDevVM-Pool 10.231.0.1/24, 5 Block rules, controller
+  re-pointed; Chasebot's address removed). Controller: proxy on loopback, nft table orch_egress (non-loopback to 3128
+  dropped; NOT yet persisted across reboot), orchestrator config vm.egressProxy/egress.listen/allowClients =
+  127.0.0.1. `egress_acceptance.py` on hardware: **ALL PASS, 124/124** (raw output, unredacted:
+  ~orchestrator/evidence/egress-acceptance-raw.txt). Codex's lab adapter, lab firewall group and temp dir removed by
+  the operator (verified: rules=0 adapter=False tempdir=False).
+- The egress proxy runs as a TRANSIENT user unit `orch-egress-acceptance` (as `orchestrator`), not as the installed
+  service; replace it with `orchestrator setup --service` in step 4.
+- Step 3a IN PROGRESS: gate-smoke gate 1 FAILED "Guest did not finish cloud-init before the SSH deadline" (likely
+  the lab adapter removal reset host-only adapters mid-boot; the egress run's VM booted fine minutes earlier).
+  acceptance.py was queued after it. Raw logs: ~orchestrator/evidence/{gate-smoke,acceptance}-raw.txt. Re-run both.
+- Not started: 3b image-build, 3c evidence commit + issue #69, 4 services/notify-test/dashboard, 5 Modmallow start,
+  6 release. devvm-image.timer still held.
 
 Done by the operator today: DHCP reservation for the new host; transitional re-point (both controller addresses);
 GitHub classic PAT for the orchestrator; Chasebot key for the migration.
