@@ -572,7 +572,7 @@ async function selfPackage(flags: Flags): Promise<number> {
   const manifest = { name: 'agent-workflow-orchestrator', version: VERSION, built_at: new Date().toISOString(), node: '>=22.13', runtime_dependencies: 0, files: entries.map((e) => ({ path: e.name.slice(name.length + 1), sha256: sha256(e.data), bytes: e.data.length })) };
   entries.push({ name: `${name}/RELEASE-MANIFEST.json`, data: Buffer.from(JSON.stringify(manifest, null, 2)) });
   const { scanText, isForbiddenFile } = await import('../security/secrets.js');
-  const hits = entries.flatMap((e) => (isForbiddenFile(e.name) ? [{ path: e.name, rule: 'forbidden-file' }] : e.data.includes(0) ? [] : scanText(e.name, e.data.toString('utf8')).map((h) => ({ path: h.path, rule: h.rule }))));
+  const hits = entries.flatMap((e) => (isForbiddenFile(e.name) ? [{ path: e.name, rule: 'forbidden-file' }] : scanText(e.name, e.data.includes(0) ? e.data.toString('latin1') : e.data.toString('utf8'), { longLines: true }).map((h) => ({ path: h.path, rule: h.rule }))));
   if (hits.length) { bad(`secret scan failed: ${JSON.stringify(hits.slice(0, 5))}`); return 1; }
   mkdirSync(outDir, { recursive: true });
   const zip = join(outDir, `${name}.zip`);

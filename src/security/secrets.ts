@@ -17,8 +17,8 @@ const RULES: Array<[string, RegExp]> = [
   // npm credentials. _authToken counts in any file; the bare _auth/_password forms only in .npmrc files (see NPMRC),
   // since code uses those names too. A ${VAR} interpolation is a reference, not a secret.
   ['npm-token', /\bnpm_[A-Za-z0-9]{36}\b/],
-  ['npm-auth-token', /(?:^|[\s:])_authToken\s*=\s*(?!["']?\$\{[A-Za-z_]\w*\}["']?\s*$)\S+/],
-  ['npm-auth', /(?:^|[\s:])_(?:auth|password)\s*=\s*(?!["']?\$\{[A-Za-z_]\w*\}["']?\s*$)\S+/],
+  ['npm-auth-token', /(?:^|[\s:])_authToken\s*=\s*(?!["']?\$\{[A-Za-z_]\w*\}(?:["'\s,;)]|$))\S+/],
+  ['npm-auth', /(?:^|[\s:])_(?:auth|password)\s*=\s*(?!["']?\$\{[A-Za-z_]\w*\}(?:["'\s,;)]|$))\S+/],
   ['generic-assigned-secret', /(?:password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|id[_-]?token)["']?\s*[:=]\s*["'][A-Za-z0-9+/_.\-]{16,}["']/i],
 ];
 
@@ -105,7 +105,8 @@ export function scanDiff(diff: string): SecretHit[] {
     if (l.startsWith('+++ b/')) { file = l.slice(6); if (isForbiddenFile(file)) hits.push({ path: file, line: 0, rule: 'forbidden-file', excerpt: 'credential-bearing file type' }); continue; }
     const h = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(l);
     if (h) { line = Number(h[1]) - 1; continue; }
-    if (l.startsWith('+') && !l.startsWith('+++')) { line++; hits.push(...scanText(file, l.slice(1)).map((x) => ({ ...x, line }))); }
+    // Long added .npmrc lines are scanned too: padding must not hide a token in a diff either.
+    if (l.startsWith('+') && !l.startsWith('+++')) { line++; hits.push(...scanText(file, l.slice(1), NPMRC.test(file) ? { longLines: true } : {}).map((x) => ({ ...x, line }))); }
     else if (!l.startsWith('-')) line++;
   }
   return hits;
