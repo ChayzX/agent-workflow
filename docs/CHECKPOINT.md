@@ -16,7 +16,12 @@ State at pause:
   service; replace it with `orchestrator setup --service` in step 4.
 - Step 3a IN PROGRESS: gate-smoke gate 1 FAILED "Guest did not finish cloud-init before the SSH deadline" (likely
   the lab adapter removal reset host-only adapters mid-boot; the egress run's VM booted fine minutes earlier).
-  acceptance.py was queued after it. Raw logs: ~orchestrator/evidence/{gate-smoke,acceptance}-raw.txt. Re-run both.
+  Final: gate-smoke 2/4 (probe-content and debian-13 exit 75 = cloud-init timeout during the lab removal window;
+  gate-user and network-namespace PASS). acceptance.py FAILED at line 61: the wrong-key check expects
+  "Permission denied" but the session did not fail. Likely cause (unverified): PR #72 put ControlPath on every
+  guest_ssh call, so `devvm ssh --identity <other key>` multiplexes over the lease's tunnel master and never
+  authenticates. Fix via reviewed PR: in guest_ssh, use `ControlPath=none` whenever an explicit key is passed
+  (and add a unit test), then re-run both. Raw logs: ~orchestrator/evidence/{gate-smoke,acceptance}-raw.txt.
 - Not started: 3b image-build, 3c evidence commit + issue #69, 4 services/notify-test/dashboard, 5 Modmallow start,
   6 release. devvm-image.timer still held.
 
