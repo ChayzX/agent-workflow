@@ -526,6 +526,12 @@ test('live finding (Modmallow): an operator can reopen a decide-step-blocked dec
     assert.match(wf.unblock(proj, 'ADR-099', 'x', 'operator'), /cannot be reopened while the project is auditing/);
     h.ctx.db.run("UPDATE projects SET status='paused' WHERE id=?", p0.id); h.ctx.db.setMeta(`prev_status:${p0.id}`, 'releasing');
     assert.match(wf.unblock(proj, 'ADR-099', 'x', 'operator'), /paused \(was releasing\)/, 'a paused release still counts as releasing');
+    // Pause then stop a releasing project: stop must not overwrite the saved "releasing".
+    h.ctx.db.run("UPDATE projects SET status='releasing' WHERE id=?", p0.id);
+    issueCommand(h.ctx, 'pause', p0.id, {}, 'operator'); h.sup.processCommands();
+    issueCommand(h.ctx, 'stop', p0.id, {}, 'operator'); h.sup.processCommands();
+    assert.equal(wf.store.project(p0.id)!.status, 'stopped');
+    assert.match(wf.unblock(proj, 'ADR-099', 'x', 'operator'), /stopped \(was releasing\)/, 'pause+stop still counts as releasing');
     assert.equal(wf.store.decisionByKey(p0.id, 'ADR-099')!.status, 'blocked', 'a refused reopen writes nothing');
     assert.equal(h.ctx.db.all("SELECT 1 FROM audit_log WHERE action='decision.reopen'").length, 1, 'no audit row for a refusal');
   } finally { h.cleanup(); }

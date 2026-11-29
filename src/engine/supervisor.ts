@@ -379,7 +379,8 @@ export class Supervisor {
             break;
           case 'stop':
             if (p) {
-              this.ctx.db.setMeta(`prev_status:${p.id}`, p.status);
+              // Pause-then-stop keeps the status from before the pause (a release job may still be running).
+              if (!['paused', 'stopped'].includes(p.status)) this.ctx.db.setMeta(`prev_status:${p.id}`, p.status);
               this.workflow.store.setProjectStatus(p.id, 'stopped', `stopped by ${c.issued_by}`);
               for (const [tid, r] of this.running) if (this.ctx.queue.get(tid)?.project_id === p.id) r.ac.abort();
             }

@@ -265,7 +265,7 @@ export class Workflow {
     }
     this.ctx.events.audit(by, 'decision.reopen', { projectId: p.id, target: key, detail: { note, released } });
     this.ctx.events.emit('decision.reopened', `${key} reopened by ${by} (${released} dependent item(s) back to backlog): ${note}`, { projectId: p.id });
-    if (p.status === 'blocked') this.store.setProjectStatus(p.id, 'active', `${key} reopened by ${by}`);
+    if (this.store.project(p.id)?.status === 'blocked') this.store.setProjectStatus(p.id, 'active', `${key} reopened by ${by}`);
     return 'ok';
   }
 
