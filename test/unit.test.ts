@@ -339,6 +339,27 @@ test('capacity (operator verification): a usage limit without a reset time is co
   db.close();
 });
 
+test('capacity: a probe that finds no login marks auth_required, not a usage limit, and recovers on login', async () => {
+  const { CapacityManager } = await import('../src/engine/capacity.js');
+  const db = new Db(':memory:');
+  const clock = new ManualClock(Date.UTC(2026, 10, 28, 4, 0, 0));
+  const cfg = defaultConfig('/tmp/x');
+  const cap = new CapacityManager(db, clock, cfg, new EventLog(db, clock));
+  let loggedIn = false;
+  const adapter: any = {
+    capabilities: () => ({ capacityProbe: 'non-model' }),
+    probeCapacity: async () => ({ available: false, resetAt: null, windows: [], detail: 'auth_required' }),
+    checkAuth: async () => ({ ok: loggedIn }),
+  };
+  await cap.tick(new Map([['codex', adapter]]));
+  assert.equal(cap.get('codex').status, 'auth_required');
+  loggedIn = true;
+  clock.advance(cfg.recovery.authCheckMinutes * 60_000);
+  await cap.tick(new Map([['codex', adapter]]));
+  assert.equal(cap.get('codex').status, 'available');
+  db.close();
+});
+
 test('capacity (PR #63 review N5): an early probe answering "limited" without a reset keeps the estimate (no double backoff)', async () => {
   const { CapacityManager } = await import('../src/engine/capacity.js');
   const db = new Db(':memory:');
