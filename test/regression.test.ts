@@ -769,5 +769,9 @@ test('live finding (Modmallow): a plain .npmrc is not a secret; npm auth lines i
       assert.equal(scanText('.npmrc', `fund=false\n${line}\n`).some((h) => h.rule === 'npm-auth'), true, line);
     }
     assert.equal(scanText('.npmrc', '_authToken=\n').length, 0, 'an empty value is not a credential');
+    for (const ref of ['//registry.npmjs.org/:_authToken=${NPM_TOKEN}', '_auth="${NPM_AUTH}"']) assert.equal(scanText('.npmrc', ref + '\n').length, 0, `interpolation ${ref}`);
+    assert.equal(scanText('app/settings.py', '    _password = None\n').length, 0, 'the npm rule applies to .npmrc files only');
+    writeFileSync(join(dir, '.npmrc'), Buffer.concat([Buffer.from('//registry.npmjs.org/:_authToken=npm_realtokenvalue0123\n'), Buffer.alloc(16, 0)]));
+    assert.equal(scanTree(dir).some((h) => h.rule === 'npm-auth'), true, 'a binary-padded .npmrc is still scanned');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

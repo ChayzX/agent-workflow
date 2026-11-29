@@ -4,6 +4,8 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 
 export interface SecretHit { path: string; line: number; rule: string; excerpt: string }
 
+const NPMRC = /(^|\/)\.npmrc$/;
+
 const RULES: Array<[string, RegExp]> = [
   ['github-token', /\b(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})\b/],
   ['anthropic-key', /\bsk-ant-(?:api|admin|oat|ort)\d{2}-[A-Za-z0-9_-]{30,}/],
@@ -12,7 +14,8 @@ const RULES: Array<[string, RegExp]> = [
   ['slack-token', /\bxox[baprs]-[0-9A-Za-z-]{20,}/],
   ['private-key', /-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----/],
   // npm auth in an .npmrc (or any file): _authToken, _auth or _password with a value. A plain .npmrc is allowed.
-  ['npm-auth', /(?:^|[\s:])_(?:authToken|auth|password)\s*=\s*\S+/],
+  // Only in .npmrc files (see NPMRC); a ${VAR} interpolation is a reference, not a secret.
+  ['npm-auth', /(?:^|[\s:])_(?:authToken|auth|password)\s*=\s*(?!["']?\$\{[A-Za-z_]\w*\}["']?\s*$)\S+/],
   ['generic-assigned-secret', /(?:password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|id[_-]?token)["']?\s*[:=]\s*["'][A-Za-z0-9+/_.\-]{16,}["']/i],
 ];
 
@@ -37,6 +40,7 @@ export function scanText(path: string, text: string, opts: { longLines?: boolean
     }
     for (const piece of pieces) {
       for (const [rule, re] of RULES) {
+        if (rule === 'npm-auth' && !NPMRC.test(path)) continue;
         const m = re.exec(piece);
         if (!m) continue;
         // Export scans (longLines) honour an allow marker only right next to the match, not anywhere in a long line.
@@ -75,9 +79,10 @@ export function scanTree(root: string, opts: { includeDeps?: boolean; exhaustive
         hits.push(...scanText(rel, buf.includes(0) ? buf.toString('latin1') : buf.toString('utf8'), { longLines: true }));
         continue;
       }
-      if (st.size > 2 * 1024 * 1024) continue;
+      // An .npmrc is always scanned, whatever its size or bytes (it was forbidden by name before; padding must not hide it).
+      if (st.size > 2 * 1024 * 1024 && !NPMRC.test(rel)) continue;
       const buf = readFileSync(p);
-      if (buf.includes(0)) continue; // binary
+      if (buf.includes(0) && !NPMRC.test(rel)) continue; // binary
       hits.push(...scanText(rel, buf.toString('utf8')));
     }
   };
