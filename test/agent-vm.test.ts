@@ -486,6 +486,7 @@ test('egress open mode (operator decision): everything except the deny lists, in
   const { hostDecision, EgressProxy } = await import('../src/vm/egress-proxy.js');
   const open = { allowHosts: [], denyHosts: ['.oracle-vm.example'], allowPorts: [443], allowClients: [], open: true, denyAddresses: ['198.51.100.7', '100.78.0.0/16'] };
   assert.equal(hostDecision(open, 'github.com', 22).ok, true, 'any port');
+  for (const bad of [0, 65536, 99999, -1, 1.5]) assert.equal(hostDecision(open, 'github.com', bad).ok, false, `port ${bad}`);
   assert.equal(hostDecision(open, '192.168.1.10', 8080).ok, true, 'IP literals and LAN');
   assert.equal(hostDecision(open, 'vm.oracle-vm.example', 22).ok, false, 'denied names still refused');
   const dns: Record<string, string[]> = { 'alias.example.net': ['198.51.100.7'], 'lan.example.net': ['192.168.1.5'] };

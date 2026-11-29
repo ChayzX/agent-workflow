@@ -72,6 +72,8 @@ function matches(host: string, pattern: string): boolean {
 /** Name-level decision (before DNS). */
 export function hostDecision(policy: EgressPolicy, rawHost: string, port: number): { ok: true } | { ok: false; reason: string } {
   const host = normalizeHost(rawHost);
+  // Every mode: a port outside 1-65535 would make net.connect throw inside the CONNECT handler.
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return { ok: false, reason: 'invalid port' };
   const literal = isIP(host) || isIP(host.replace(/^\[|\]$/g, ''));
   if (policy.open) {
     // Open mode: only the deny lists apply (an IP literal is checked against denyAddresses after "resolution").
@@ -164,8 +166,13 @@ export class EgressProxy {
   }
 
   start(): Promise<{ port: number }> {
-    const server = createServer((req, res) => { void this.onRequest(req, res); });
-    server.on('connect', (req: IncomingMessage, sock: Socket, head: Buffer) => { void this.onConnect(req, sock, head); });
+    // A handler error ends that one connection, never the proxy process.
+    const server = createServer((req, res) => {
+      this.onRequest(req, res).catch((e: Error) => { this.log({ decision: 'error', kind: 'http', error: e.message }); try { if (!res.headersSent) res.writeHead(502); res.end(); } catch { /* gone */ } });
+    });
+    server.on('connect', (req: IncomingMessage, sock: Socket, head: Buffer) => {
+      this.onConnect(req, sock, head).catch((e: Error) => { this.log({ decision: 'error', kind: 'connect', error: e.message }); sock.destroy(); });
+    });
     server.on('clientError', (_e, sock) => sock.destroy());
     this.server = server;
     return new Promise((resolve, reject) => {
