@@ -38,6 +38,15 @@ def provision(value, cpus, ram, disk, ttl=20, *extra):
     return lease
 
 
+def assert_cpu_limit(value):
+    # Both acceptance guests are still live: requesting the entire configured
+    # pool budget must exceed CPU admission, regardless of the host's core count.
+    total_cpus = json_cli("list")["limits"]["total_cpus"]
+    oversized = cli("provision", "--id", value, "--cpus", total_cpus, "--ram-mib", 1024,
+                    "--disk-gib", 8, check=False)
+    assert oversized.returncode != 0 and "Aggregate cpus limit reached" in oversized.stderr, oversized.stderr
+
+
 def main():
     print(json_cli("wake"), flush=True)
     a, b, limit, expired = [uuid.uuid4().hex for _ in range(4)]
@@ -60,9 +69,7 @@ def main():
         wrong_key = cli("ssh", "--identity", KEYS / b / "identity", a, "true", check=False)
         assert wrong_key.returncode == 255 and "Permission denied" in wrong_key.stderr, wrong_key.stderr
         print("Files and SSH credentials were isolated across concurrent guests.", flush=True)
-        oversized = cli("provision", "--id", limit, "--cpus", 4, "--ram-mib", 1024,
-                        "--disk-gib", 8, check=False)
-        assert oversized.returncode != 0 and "Aggregate cpus limit reached" in oversized.stderr, oversized.stderr
+        assert_cpu_limit(limit)
         print("Aggregate vCPU limit denied an overcommit request.", flush=True)
     finally:
         for value in (a, b, limit):
