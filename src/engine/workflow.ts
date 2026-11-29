@@ -210,7 +210,7 @@ export class Workflow {
    */
   unblock(p: ProjectRow, key: string, note: string, by: string): string {
     const w = this.store.workItemByKey(p.id, key);
-    if (!w) return `no work item ${key}`;
+    if (!w) return this.store.decisionByKey(p.id, key) ? this.reopenDecision(p, key, note, by) : `no work item or decision ${key}`;
     if (w.status !== 'blocked') return `${key} is ${w.status}, not blocked`;
     const verified = !!w.head_commit && w.reviewed_commit === w.head_commit && w.gated_commit === w.head_commit;
     const target = verified ? 'merge_ready' : 'backlog';
@@ -220,6 +220,43 @@ export class Workflow {
     this.ctx.events.audit(by, 'workitem.unblock', { projectId: p.id, target: w.key, detail: { note } });
     this.ctx.events.emit('workitem.unblocked', `${w.key} unblocked by ${by}: ${note}`, { projectId: p.id });
     if (p.status === 'blocked') this.store.setProjectStatus(p.id, 'active', `${w.key} unblocked by ${by}`);
+    return 'ok';
+  }
+
+  /**
+   * Operator override for a blocked decision: a fresh decide attempt in a new round (so earlier attempts' tasks are not
+   * reused), with the note passed to the decision owner. Items blocked only because a dependency was blocked return to
+   * `backlog`; dependency resolution re-blocks any whose dependency is still blocked.
+   */
+  private reopenDecision(p: ProjectRow, key: string, note: string, by: string): string {
+    const d = this.store.decisionByKey(p.id, key);
+    if (!d) return `no decision ${key}`;
+    if (d.status !== 'blocked') return `${key} is ${d.status}, not blocked`;
+    // Only a block at the decide step (security objections without a recorded resolution) restarts at "deciding".
+    // A block from a failed debate task would skip the phases that never produced positions, so it is refused.
+    if (!(d.rationale ?? '').startsWith('Security-critical objections lack documented resolution')) {
+      return `${key} was blocked by ${(d.rationale ?? 'an unknown cause').slice(0, 200)}; only a decide-step block can be reopened`;
+    }
+    const proposal = `${d.proposal ?? ''}\nOperator guidance (${by}): ${note}`.slice(-6000);
+    const changed = this.ctx.db.run("UPDATE decisions SET status='deciding', round=round+1, consequences='{}', proposal=?, updated_at=? WHERE id=? AND status='blocked'",
+      proposal, this.ctx.clock.now(), d.id);
+    if (!changed.changes) return 'state changed concurrently; retry';
+    // Release only items blocked by this decision, directly or through an item released in this same pass.
+    const freed = new Set([key]);
+    let released = 0;
+    for (let more = true; more;) {
+      more = false;
+      for (const w of this.store.workItems(p.id, ['blocked'])) {
+        const dep = /^dependency (\S+) is blocked or cancelled$/.exec(w.status_reason ?? '')?.[1];
+        if (!dep || !freed.has(dep)) continue;
+        if (!this.store.transition(w.id, ['blocked'], 'backlog', {}, `dependency re-check: ${key} reopened by ${by}`)) continue;
+        for (const rk of json<string[]>(w.requirement_keys, [])) if (this.store.requirement(p.id, rk)?.status === 'blocked') this.store.setRequirementStatus(p.id, rk, 'open', [{ unblocked: w.key, by, reopened: key }], null);
+        freed.add(w.key); released++; more = true;
+      }
+    }
+    this.ctx.events.audit(by, 'decision.reopen', { projectId: p.id, target: key, detail: { note, released } });
+    this.ctx.events.emit('decision.reopened', `${key} reopened by ${by} (${released} dependent item(s) back to backlog): ${note}`, { projectId: p.id });
+    if (p.status === 'blocked') this.store.setProjectStatus(p.id, 'active', `${key} reopened by ${by}`);
     return 'ok';
   }
 

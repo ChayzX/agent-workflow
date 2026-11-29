@@ -489,6 +489,40 @@ test('PR #61 review #1: unblock re-runs dependency resolution (a dependent never
   } finally { h.cleanup(); }
 });
 
+test('live finding (Modmallow): an operator can reopen a decide-step-blocked decision; its dependents return to backlog', async () => {
+  const h = makeHarness(demoBehaviour());
+  try {
+    const p0 = newDemoProject(h, DEMO_GOAL);
+    const wf = h.sup.workflow;
+    await drive(h, () => wf.store.workItems(p0.id).length >= 3, p0.id, { maxTicks: 400 });
+    const [w1, w2, w3] = wf.store.workItems(p0.id);
+    const now = h.ctx.clock.now();
+    const addDecision = (id: string, key: string, rationale: string) => h.ctx.db.run(
+      "INSERT INTO decisions(id, project_id, key, title, problem, alternatives, status, round, max_rounds, consequences, rationale, created_at, updated_at) VALUES (?, ?, ?, 't', 'p', '[]', 'blocked', 3, 2, ?, ?, ?, ?)",
+      id, p0.id, key, JSON.stringify({ decideAttempt: 2 }), rationale, now, now);
+    addDecision('dec_reopen', 'ADR-099', 'Security-critical objections lack documented resolution: x');
+    addDecision('dec_failed', 'ADR-098', 'debate task failed: provider error');
+    const block = (id: string, reason: string) => h.ctx.db.run("UPDATE work_items SET status='blocked', status_reason=? WHERE id=?", reason, id);
+    block(w1!.id, 'dependency ADR-099 is blocked or cancelled');
+    block(w2!.id, `dependency ${w1!.key} is blocked or cancelled`); // transitively blocked through w1
+    block(w3!.id, 'dependency ADR-098 is blocked or cancelled');    // blocked by a different decision
+    const proj = wf.store.project(p0.id)!;
+    assert.match(wf.unblock(proj, 'ADR-098', 'x', 'operator'), /only a decide-step block can be reopened/, 'a failed-task block is refused');
+    assert.equal(wf.unblock(proj, 'ADR-099', 'Resolutions cite objection IDs now.', 'operator'), 'ok');
+    const d = wf.store.decisionByKey(p0.id, 'ADR-099')!;
+    assert.equal(d.status, 'deciding');
+    assert.equal(d.round, 4, 'a new round, so earlier decide tasks are not reused');
+    assert.equal(d.consequences, '{}');
+    assert.match(d.proposal ?? '', /Operator guidance \(operator\): Resolutions cite/);
+    assert.equal(wf.store.workItem(w1!.id)!.status, 'backlog', 'direct dependent released');
+    assert.equal(wf.store.workItem(w2!.id)!.status, 'backlog', 'transitive dependent released');
+    assert.equal(wf.store.workItem(w3!.id)!.status, 'blocked', 'an item blocked by another decision stays blocked');
+    assert.ok(h.ctx.db.get("SELECT 1 FROM audit_log WHERE action='decision.reopen'"), 'audited');
+    assert.equal(wf.unblock(proj, 'ADR-099', 'again', 'operator'), 'ADR-099 is deciding, not blocked');
+    assert.equal(wf.unblock(proj, 'D-404', 'x', 'operator'), 'no work item or decision D-404');
+  } finally { h.cleanup(); }
+});
+
 test('PR #61 review #2/#5/#7: cancel refused once integration starts; block never revives a cancelled item; limits restart after unblock', async () => {
   const h = makeHarness(demoBehaviour());
   try {

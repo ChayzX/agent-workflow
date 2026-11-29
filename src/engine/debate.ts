@@ -25,7 +25,7 @@ export class DebateEngine {
   }
 
   positions(decisionId: string): Position[] {
-    return this.ctx.db.all<Position>('SELECT * FROM decision_positions WHERE decision_id=? ORDER BY created_at', decisionId);
+    return this.ctx.db.all<Position>('SELECT * FROM decision_positions WHERE decision_id=? ORDER BY created_at, rowid', decisionId);
   }
 
   private setStatus(d: DecisionRow, status: DecisionRow['status'], patch: Record<string, string | number | null> = {}): void {
@@ -79,7 +79,10 @@ export class DebateEngine {
   /** Render the decision record for prompts (bounded). */
   render(d: DecisionRow): string {
     const pos = this.positions(d.id).map((p) => `- [r${p.round} ${p.phase}] ${p.stance} (${p.provider ?? '?'}): ${p.summary}\n  objections: ${json<Array<{ text: string; security_critical: boolean }>>(p.objections, []).map((o) => `${o.security_critical ? '[SECURITY] ' : ''}${o.text}`).join(' | ') || 'none'}`);
-    return [`Key: ${d.key}`, `Title: ${d.title}`, `Problem: ${d.problem}`, `Alternatives considered: ${json<string[]>(d.alternatives, []).join('; ') || '(to be proposed)'}`,
+    // Open security objections come before the (possibly truncated) positions, each with the ID a resolution must cite.
+    const sec = this.unresolvedSecurityObjections(d);
+    const open = sec.length ? `Open security-critical objections (cite the ID at the start of security_resolutions[].objection):\n${sec.map((o, i) => `${objectionId(i)}: ${o}`).join('\n')}` : '';
+    return [`Key: ${d.key}`, `Title: ${d.title}`, open, `Problem: ${d.problem}`, `Alternatives considered: ${json<string[]>(d.alternatives, []).join('; ') || '(to be proposed)'}`,
       d.proposal ? `Proposal: ${d.proposal}` : '', pos.length ? `Positions:\n${pos.join('\n')}` : ''].filter(Boolean).join('\n').slice(0, 12_000);
   }
 
@@ -135,7 +138,7 @@ export class DebateEngine {
       case 'debate_decide': {
         const sec = this.unresolvedSecurityObjections(d);
         const res = (out.security_resolutions ?? []) as Array<{ objection: string; resolution: string }>;
-        const unresolved = sec.filter((o) => !res.some((r) => r.resolution?.trim() && (r.objection?.toLowerCase().includes(o.toLowerCase().slice(0, 30)) || o.toLowerCase().includes((r.objection ?? '').toLowerCase().slice(0, 30)))));
+        const unresolved = unresolvedAfter(sec, res);
         if (unresolved.length) {
           const meta = json<{ decideAttempt?: number }>(d.consequences, {});
           const attempt = (meta.decideAttempt ?? 0) + 1;
@@ -146,7 +149,7 @@ export class DebateEngine {
           this.ctx.db.run('UPDATE decisions SET consequences=? WHERE id=?', JSON.stringify({ decideAttempt: attempt, unresolved }), d.id);
           return { error: `decision must resolve security objections: ${unresolved.join(' | ')}` };
         }
-        this.setStatus(d, 'decided', { outcome: String(out.outcome).slice(0, 2000), rationale: String(out.rationale).slice(0, 6000), consequences: JSON.stringify(out.consequences ?? []), security_resolutions: JSON.stringify(res) });
+        this.setStatus(d, 'decided', { outcome: String(out.outcome).slice(0, 2000), rationale: String(out.rationale).slice(0, 6000), consequences: JSON.stringify(out.consequences ?? []), security_resolutions: JSON.stringify(withObjections(sec, res)) });
         const decided = this.store.decision(d.id)!;
         this.store.checkpoint({ projectId: d.project_id, kind: 'decision', summary: `${d.key} decided: ${decided.outcome}`, data: { adr: out.adr_markdown } });
         this.ctx.events.audit(`agent:${task.agent_id}`, 'decision.decided', { projectId: d.project_id, target: d.key, detail: { outcome: decided.outcome } });
@@ -161,4 +164,40 @@ export class DebateEngine {
     const pos = this.positions(d.id);
     return `# ${d.key}: ${d.title}\n\nStatus: Accepted\n\n## Context\n${d.problem}\n\n## Options\n${json<string[]>(d.alternatives, []).map((a) => `- ${a}`).join('\n')}\n\n## Decision\n${d.outcome}\n\n## Rationale\n${d.rationale}\n\n## Consequences\n${json<string[]>(d.consequences, []).map((c) => `- ${c}`).join('\n')}\n\n## Review\n${pos.map((p) => `- ${p.phase} r${p.round} (${p.provider}): ${p.stance} — ${p.summary}`).join('\n')}\n`;
   }
+}
+
+/** Stable ID of the i-th open security-critical objection, as rendered for the decision owner. */
+export function objectionId(i: number): string { return `S${i + 1}`; }
+
+/**
+ * Objections still unresolved. Each resolution with a non-empty text resolves at most one objection: the one whose ID
+ * it starts with (S1, S2, ...), or, only without an ID prefix, the first open objection that its quoted text
+ * (at least 20 characters) matches.
+ */
+export function unresolvedAfter(sec: string[], res: Array<{ objection?: string; resolution?: string }>): string[] {
+  const done = new Set<number>();
+  for (const r of res) {
+    if (!r.resolution?.trim()) continue;
+    const cited = (r.objection ?? '').trim();
+    const id = /^\[?S(\d+)\b/.exec(cited);
+    if (id) {
+      const i = Number(id[1]) - 1;
+      if (i >= 0 && i < sec.length) done.add(i);
+      continue;
+    }
+    if (cited.length < 20) continue;
+    const c = cited.toLowerCase();
+    const i = sec.findIndex((o, k) => !done.has(k) && o.trim().length >= 20 && (c.includes(o.toLowerCase().slice(0, 30)) || o.toLowerCase().includes(c.slice(0, 30))));
+    if (i >= 0) done.add(i);
+  }
+  return sec.filter((_, i) => !done.has(i));
+}
+
+/** The recorded resolutions, each ID citation expanded with the objection text it resolved (for the ADR and audit). */
+export function withObjections(sec: string[], res: Array<{ objection?: string; resolution?: string }>): Array<Record<string, string>> {
+  return res.map((r) => {
+    const id = /^\[?S(\d+)\b/.exec((r.objection ?? '').trim());
+    const text = id ? sec[Number(id[1]) - 1] : undefined;
+    return { objection: r.objection ?? '', resolution: r.resolution ?? '', ...(text ? { objection_id: `S${id![1]}`, objection_text: text } : {}) };
+  });
 }

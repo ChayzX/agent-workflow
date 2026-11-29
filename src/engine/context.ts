@@ -197,7 +197,7 @@ function debateInstructions(kind: string): string {
     case 'debate_evaluate': return 'Independently evaluate the proposal. Provide evidence and risks. Object only with a concrete reason; mark objections security_critical when they concern security. Do not manufacture disagreement.';
     case 'debate_rebut': return 'Respond to each objection with evidence, revising the proposal if warranted.';
     case 'debate_final': return 'Give your final recommendation after the rebuttal. Keep security-critical objections unless they were resolved with evidence.';
-    default: return 'As decision owner, choose the outcome based on technical evidence (not vote counts). Every security-critical objection must have an explicit resolution. Provide a concise ADR in markdown (Context, Options, Decision, Consequences).';
+    default: return 'As decision owner, choose the outcome based on technical evidence (not vote counts). Every security-critical objection must have an explicit resolution: start each security_resolutions[].objection with the objection ID from the decision record (S1, S2, ...). Provide a concise ADR in markdown (Context, Options, Decision, Consequences).';
   }
 }
 
