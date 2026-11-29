@@ -232,6 +232,7 @@ export function validateConfig(cfg: Config): void {
   const hostPattern = /^\.?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/i;
   for (const h of cfg.egress.allowHosts ?? []) if (h !== '*' && !hostPattern.test(h)) errs.push(`egress.allowHosts: not "*", a host name or ".suffix": ${h}`);
   for (const h of cfg.egress.denyHosts ?? []) if (!hostPattern.test(h)) errs.push(`egress.denyHosts: not a host name or ".suffix": ${h}`);
+  if (cfg.egress.open !== undefined && typeof cfg.egress.open !== 'boolean') errs.push('egress.open must be true or false');
   for (const d of cfg.egress.denyAddresses ?? []) {
     const parts = String(d).split('/');
     const [ip, bits] = parts;

@@ -496,4 +496,11 @@ test('egress open mode (operator decision): everything except the deny lists, in
   assert.match((await proxy.decide('127.0.0.1', '100.78.181.15', 22)).reason, /denied address/, 'Oracle VM unreachable over the tailnet');
   assert.equal((await proxy.decide('127.0.0.1', 'lan.example.net', 445)).ok, true, 'LAN reachable in open mode');
   assert.equal((await proxy.decide('127.0.0.1', '[2001:4860:4860::8888]', 443)).ok, true, 'bracketed v6 literal');
+  // Embedded-v4 v6 forms and loopback are refused even in open mode (the deny list cannot see the embedded v4).
+  const { openModeRefused } = await import('../src/vm/egress-proxy.js');
+  for (const x of ['64:ff9b::c633:6407', '64:ff9b:1::c633:6407', '2002:c633:6407::', '::c633:6407', '::ffff:0:c633:6407', '::198.51.100.7', '127.0.0.1', '::1', '::ffff:127.0.0.1'])
+    assert.ok(openModeRefused(x), x);
+  for (const x of ['93.184.216.34', '192.168.1.5', '2606:4700::1', '::ffff:198.51.100.8']) assert.ok(!openModeRefused(x), x);
+  assert.match((await proxy.decide('127.0.0.1', '127.0.0.1', 8080)).reason, /internal address/, 'loopback refused in open mode');
+  assert.match((await proxy.decide('127.0.0.1', '[64:ff9b::c633:6407]', 22)).reason, /internal address/, 'NAT64 form of the Oracle VM refused');
 });

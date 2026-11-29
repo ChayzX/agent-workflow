@@ -112,6 +112,16 @@ export function isInternalAddress(addr: string): boolean {
     || /^::[0-9a-f.]/.test(s) || /^0{0,4}:/.test(s) || s.startsWith('2002:');
 }
 
+/** Refused even in open mode: loopback and IPv6 transition forms that carry an IPv4 address. */
+export function openModeRefused(addr: string): boolean {
+  const s = addr.toLowerCase().replace(/^\[|\]$/g, '');
+  const a = v4(s);
+  if (a) return a[0] === 127 || a[0] === 0;
+  if (s === '::1' || s === '::') return true;
+  return s.startsWith('64:ff9b:') || s.startsWith('2002:') || s.startsWith('::ffff:0:') || /^::[0-9a-f]{1,4}(:[0-9a-f]{1,4})?$/.test(s) || /^::\d+\.\d+\.\d+\.\d+$/.test(s)
+    || /^::ffff:127\./.test(s) || /^::ffff:7f/.test(s);
+}
+
 export class EgressProxy {
   private server: Server | null = null;
   readonly stats = { allowed: 0, denied: 0, cacheHits: 0 };
@@ -145,7 +155,9 @@ export class EgressProxy {
     try { addrs = isIP(bare) ? [bare] : this.opts.resolve ? await this.opts.resolve(host) : (await lookup(host, { all: true, verbatim: true })).map((x) => x.address); }
     catch { return { ok: false, reason: 'name does not resolve' }; }
     if (!addrs.length) return { ok: false, reason: 'name does not resolve' };
-    const internal = this.opts.open ? [] : addrs.filter((a) => isInternalAddress(a) && !(this.opts.allowLoopbackForTests && (a === '127.0.0.1' || a === '::1')));
+    // Open mode still refuses loopback (local relays could reach a denied host) and v6 forms that embed a v4 address
+    // (NAT64, 6to4, IPv4-compatible, SIIT), whose v4 the deny list cannot see.
+    const internal = this.opts.open ? addrs.filter((a) => openModeRefused(a)) : addrs.filter((a) => isInternalAddress(a) && !(this.opts.allowLoopbackForTests && (a === '127.0.0.1' || a === '::1')));
     if (internal.length) return { ok: false, reason: `resolves to an internal address (${internal[0]})` };
     // Any denied address refuses the name: a resolver could otherwise rotate to it on a retry.
     const blocked = addrs.find((a) => addressDenied(this.denied, a));
