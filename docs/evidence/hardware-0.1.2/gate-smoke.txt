@@ -1,0 +1,11 @@
+PASS probe-content
+    probe.txt ok
+PASS debian-13
+    VERSION_ID=13
+PASS gate-user
+    user=devgate
+PASS network-namespace
+    netns=net:[4026532174]
+    route lines=0
+    isolated
+exit=0
