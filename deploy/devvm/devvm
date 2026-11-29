@@ -150,8 +150,9 @@ def guest_ssh(lease, key=None, quiet=False):
     proxy = shlex.join(windows_ssh() + ["-W", f'{lease["guest_ip"]}:22', host_config()["target"]])
     options = ssh_options(key or folder / "identity", folder / "known_hosts") + [
         "-o", f"HostKeyAlias={name}", "-o", f"ProxyCommand={proxy}",
-        # Multiplex over the lease's tunnel master when it is up (see tunnel()); a direct session otherwise.
-        "-o", f"ControlPath={control_path(lease['id'])}", "-o", "ControlMaster=no",
+        # An explicit key must authenticate afresh, never reuse the tunnel's authenticated session.
+        # Default-key sessions can still multiplex over the lease's egress tunnel (see tunnel()).
+        "-o", f"ControlPath={'none' if key is not None else control_path(lease['id'])}", "-o", "ControlMaster=no",
     ]
     if quiet:
         options += ["-T"]

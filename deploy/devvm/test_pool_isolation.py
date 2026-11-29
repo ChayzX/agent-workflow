@@ -85,6 +85,19 @@ class ControllerTunnel(unittest.TestCase):
         self.assertLess(len(control) - len("ControlPath="), 108 - 20, "socket path fits with ssh's temporary suffix")
         self.assertTrue(pairs_ok(argv))
 
+    def test_explicit_identity_requires_fresh_authentication(self):
+        # Even the normal lease key must authenticate when explicitly requested:
+        # reusing a tunnel would hide a revoked, missing, or incorrect key.
+        for key in (devvm.LEASES / LEASE["id"] / "identity", Path("other-key")):
+            with self.subTest(key=key):
+                argv = devvm.guest_ssh(LEASE, key=key)
+                self.assertIn("ControlPath=none", argv)
+                self.assertEqual(sum(a.startswith("ControlPath=") for a in argv), 1)
+                self.assertIn("ControlMaster=no", argv)
+                self.assertIn("IdentitiesOnly=yes", argv)
+                self.assertEqual(argv[argv.index("-i") + 1], str(key))
+                self.assertTrue(pairs_ok(argv))
+
     def test_guest_ssh_rejects_non_pool_addresses(self):
         for ip in ("8.8.8.8", "10.231.0", "10.231.0.300", "127.0.0.1", "", None, "10.0.0.1;rm"):
             with self.subTest(ip=ip), self.assertRaises(RuntimeError):
