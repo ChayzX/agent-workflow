@@ -44,6 +44,7 @@ export class Supervisor {
   private stopped = false;
   private wakeFn: (() => void) | null = null;
   private lastCapacityTick = 0;
+  private lastHeartbeat = 0;
   private lockPath: string;
   private loopPromise: Promise<void> | null = null;
   ticks = 0;
@@ -109,7 +110,9 @@ export class Supervisor {
       gitFixes.push(...(await this.workflow.ws(p).recover().catch(() => [])));
     }
     this.ctx.db.setMeta('supervisor_instance', this.instanceId);
-    rmSync(join(this.ctx.paths.home, 'text-runs'), { recursive: true, force: true }); // leftovers of tool-less runs
+    // Leftovers of tool-less runs; a failure here must not abort recovery.
+    try { rmSync(join(this.ctx.paths.home, 'text-runs'), { recursive: true, force: true }); } catch (e) { this.ctx.log.warn('text-runs cleanup failed', { error: (e as Error).message }); }
+    this.ctx.db.run("DELETE FROM meta WHERE key LIKE 'job:%'"); // jobs of a previous process are gone
     this.ctx.events.emit('supervisor.recovered', `recovery: requeued ${requeued} task(s), reaped ${killed} orphan process(es), ${gitFixes.length} git repair(s)`, { data: { gitFixes } });
     return { requeued, killed, gitFixes };
   }
@@ -239,6 +242,8 @@ export class Supervisor {
   // ------------------------------------------------------------ tick
   async tick(): Promise<void> {
     this.ticks++;
+    // abs: a wall-clock step back must not stop the heartbeat.
+    if (Math.abs(this.ctx.clock.now() - this.lastHeartbeat) >= 10_000) { this.lastHeartbeat = this.ctx.clock.now(); this.ctx.db.setMeta('supervisor_heartbeat', String(this.lastHeartbeat)); }
     this.processCommands();
     this.applySandboxApprovals();
     const now = this.ctx.clock.now();
@@ -716,14 +721,14 @@ export function listOrphanCandidates(): number[] {
   try { return readdirSync('/proc').filter((d) => /^\d+$/.test(d)).map(Number); } catch { return []; }
 }
 
+/** Appended to prompts of tool-less local runs, so the model does not claim evidence it could not gather. */
+export const LOCAL_TEXT_NOTE = 'This run has no tools and no repository access: base your answer only on the text above. Where evidence would need the repository, say that it is unverified instead of guessing.';
+
 /**
  * Whether a task runs on the control plane with every tool disabled instead of in a VM: only kinds the operator listed
  * in vm.localTextTasks, only read-only tasks, only adapters verified to run tool-less, and only with a usable token.
  * Anything else (including a missing or loose-permission token) keeps the VM path: fail closed.
  */
-/** Appended to prompts of tool-less local runs, so the model does not claim evidence it could not gather. */
-export const LOCAL_TEXT_NOTE = 'This run has no tools and no repository access: base your answer only on the text above. Where evidence would need the repository, say that it is unverified instead of guessing.';
-
 export function runsLocalWithoutTools(cfg: Config, task: Pick<TaskRow, 'kind' | 'read_only'>, toolless: boolean, tokenOk: boolean): boolean {
   return (cfg.vm.localTextTasks ?? []).includes(task.kind) && !!task.read_only && toolless && tokenOk;
 }

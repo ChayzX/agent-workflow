@@ -109,7 +109,17 @@ async function renderOverview() {
       el('p', { class: 'muted' }, Object.entries(wi).map(([k, v]) => `${k.replace(/_/g, ' ')}: ${v}`).join(' · ') || 'no work items yet'),
     );
   });
+  const ago = (t) => (t ? `${Math.max(0, Math.round((o.now - t) / 1000))} s ago` : 'never');
+  const beatAge = o.heartbeatAt ? o.now - o.heartbeatAt : Infinity;
+  const running = [...o.runningTasks.map((t) => `${t.kind} (${t.role}${t.provider ? ` @ ${t.provider}` : ''})`),
+    ...o.jobs.map((j) => `${j.label} (${Math.round((o.now - j.startedAt) / 60000)} min)`)];
+  const system = el('article', { class: 'panel', 'aria-live': 'polite' },
+    el('h3', {}, 'System ', badge(beatAge < 60_000 ? 'active' : 'error')),
+    el('p', {}, beatAge < 60_000 ? `Supervisor alive: heartbeat ${ago(o.heartbeatAt)}` : `Supervisor not responding: last heartbeat ${ago(o.heartbeatAt)}`),
+    el('p', {}, `Running now: ${running.length ? running.join(' · ') : 'nothing'}`),
+    el('p', { class: 'muted' }, `Last activity: ${ago(o.lastEventAt)}`));
   view.replaceChildren(
+    system,
     el('h2', {}, 'Projects'),
     o.projects.length ? el('div', { class: 'grid' }, cards) : el('div', { class: 'panel' }, el('p', {}, 'No projects yet. '), el('a', { href: '#/new' }, 'Start one from a goal.')),
     providerTable(o.providers),
