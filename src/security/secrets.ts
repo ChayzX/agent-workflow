@@ -14,14 +14,8 @@ const RULES: Array<[string, RegExp]> = [
   ['slack-token', /\bxox[baprs]-[0-9A-Za-z-]{20,}/],
   ['private-key', /-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----/],
   // npm auth in an .npmrc (or any file): _authToken, _auth or _password with a value. A plain .npmrc is allowed.
-  // npm credentials. _authToken counts in any file; the bare _auth/_password forms only in .npmrc files (see NPMRC),
-  // since code uses those names too. A ${VAR} interpolation is a reference, not a secret.
+  // npm registry tokens anywhere. .npmrc auth keys are checked separately (npmrcHits), with no allow markers.
   ['npm-token', /\bnpm_[A-Za-z0-9]{36}\b/],
-  // In an .npmrc the value is the rest of the line: only a lone ${VAR} (optionally quoted) is a reference there.
-  ['npm-auth-token', /(?:^|[\s:])_authToken\s*=\s*(?!(["']?)\$\{[A-Za-z_]\w*\}\1\s*$)\S+/],
-  ['npm-auth', /(?:^|[\s:])_(?:auth|password)\s*=\s*(?!(["']?)\$\{[A-Za-z_]\w*\}\1\s*$)\S+/],
-  // In code (.js, .sh, ...) a ${VAR} followed by a delimiter is a reference inside a larger string.
-  ['npm-auth-token-code', /(?:^|[\s:])_authToken\s*=\s*(?!["']?\$\{[A-Za-z_]\w*\}(?:["'\s,;)]|$))\S+/],
   ['generic-assigned-secret', /(?:password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|id[_-]?token)["']?\s*[:=]\s*["'][A-Za-z0-9+/_.\-]{16,}["']/i],
 ];
 
@@ -37,6 +31,7 @@ export function isForbiddenFile(rel: string): boolean {
 /** `longLines`: scan lines over 4000 characters in overlapping windows instead of skipping them (exports). */
 export function scanText(path: string, text: string, opts: { longLines?: boolean } = {}): SecretHit[] {
   const hits: SecretHit[] = [];
+  if (NPMRC.test(path)) hits.push(...npmrcHits(path, text));
   const lines = text.split('\n');
   lines.forEach((line, i) => {
     let pieces = [line];
@@ -47,8 +42,6 @@ export function scanText(path: string, text: string, opts: { longLines?: boolean
     }
     for (const piece of pieces) {
       for (const [rule, re] of RULES) {
-        if ((rule === 'npm-auth' || rule === 'npm-auth-token') && !NPMRC.test(path)) continue;
-        if (rule === 'npm-auth-token-code' && NPMRC.test(path)) continue;
         const m = re.exec(piece);
         if (!m) continue;
         // Export scans (longLines) honour an allow marker only right next to the match, not anywhere in a long line.
@@ -113,5 +106,27 @@ export function scanDiff(diff: string): SecretHit[] {
     if (l.startsWith('+') && !l.startsWith('+++')) { line++; hits.push(...scanText(file, l.slice(1), NPMRC.test(file) ? { longLines: true } : {}).map((x) => ({ ...x, line }))); }
     else if (!l.startsWith('-')) line++;
   }
+  return hits;
+}
+
+/**
+ * Auth entries in an .npmrc (ini: one key=value per line, ';'/'#' comments, keys may be quoted). Any key ending in
+ * _auth, _authToken or _password with a value is a credential unless the value is exactly a ${VAR} reference.
+ * Fails closed: no allow markers, BOM/NUL/UTF-16 padding removed first, every line scanned whatever its length.
+ */
+export function npmrcHits(path: string, text: string): SecretHit[] {
+  const hits: SecretHit[] = [];
+  const clean = text.replace(/^\uFEFF|^\u00EF\u00BB\u00BF/, '').replace(/\u0000/g, '');
+  clean.split(/\r?\n/).forEach((raw, i) => {
+    const line = raw.replace(/^\uFEFF/, '').trim();
+    if (!line || line.startsWith(';') || line.startsWith('#')) return;
+    const eq = line.indexOf('=');
+    if (eq < 0) return;
+    const key = line.slice(0, eq).trim().replace(/^(["'])(.*)\1$/, '$2').trim();
+    const value = line.slice(eq + 1).trim();
+    if (!/_(auth|authToken|password)$/i.test(key) || !value) return;
+    if (/^(["']?)\$\{[A-Za-z_][A-Za-z0-9_]*\}\1$/.test(value)) return; // a pure environment reference
+    hits.push({ path, line: i + 1, rule: 'npm-auth', excerpt: `${key}=…` });
+  });
   return hits;
 }

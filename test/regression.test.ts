@@ -762,26 +762,31 @@ test('PR #63 review B2: the reconcile revert path forces a re-sync (updated_at b
 
 test('live finding (Modmallow): a plain .npmrc is not a secret; npm auth lines in it still are', () => {
   const dir = mkdtempSync(join(tmpdir(), 'npmrc-'));
+  const auth = (text: string) => scanText('.npmrc', text).some((h) => h.rule === 'npm-auth');
   try {
-    writeFileSync(join(dir, '.npmrc'), 'engine-strict=true\nsave-exact=true\nfund=false\n');
+    writeFileSync(join(dir, '.npmrc'), 'engine-strict=true\nsave-exact=true\nfund=false\nalways-auth=true\n');
     assert.deepEqual(scanTree(dir), [], 'settings-only .npmrc ships to gate VMs');
-    for (const line of ['//registry.npmjs.org/:_authToken=npm_abcdefghijklmnop', '_auth=dXNlcjpwYXNz', '//registry.corp.internal/:_password=c2VjcmV0']) { // orchestrator:allow-secret (test fixture)
-      assert.equal(scanText('.npmrc', `fund=false\n${line}\n`).some((h) => h.rule.startsWith('npm-')), true, line);
+    // Credentials: plain, scoped, quoted key, quoted value, spaces, CRLF, trailing comment, allow words, BOM/NUL/UTF-16.
+    for (const line of ['//registry.npmjs.org/:_authToken=abc123', '_auth=dXNlcjpwYXNz', '//r.corp/:_password=c2VjcmV0', // orchestrator:allow-secret (test fixture)
+      '"//registry.npmjs.org/:_authToken"=abc123', "'//r/:_password'=abc", '_authToken = "abc123"', '_authToken=abc\r', // orchestrator:allow-secret (test fixture)
+      '//registry.example.com/:_authToken=REALVALUE', '_authToken=REAL ;example', '_authToken=${NPM_TOKEN}"tail', '_authToken=${NPM_TOKEN} tail']) { // orchestrator:allow-secret (test fixture)
+      assert.equal(auth(`fund=false\n${line}\n`), true, line);
     }
-    assert.equal(scanText('.npmrc', '_authToken=\n').length, 0, 'an empty value is not a credential');
-    for (const ref of ['//registry.npmjs.org/:_authToken=${NPM_TOKEN}', '_auth="${NPM_AUTH}"']) assert.equal(scanText('.npmrc', ref + '\n').length, 0, `interpolation ${ref}`);
-    assert.equal(scanText('ci/write-npmrc.js', "fs.writeFileSync('.npmrc', '//registry.npmjs.org/:_authToken=${NPM_TOKEN}', 'utf8');\n").length, 0, 'an inline interpolation in code is a reference');
-    assert.ok(scanText('ci/write-npmrc.js', "x = '//registry.npmjs.org/:_authToken=${NPM_TOKEN}abc123realtail';\n").length > 0, 'a value after the interpolation still counts'); // orchestrator:allow-secret (test fixture)
-    assert.ok(scanText('.npmrc', '//registry.npmjs.org/:_authToken=${NPM_TOKEN}"realsecretvalue\n').length > 0, 'in .npmrc text after the interpolation is part of the value'); // orchestrator:allow-secret (test fixture)
-    assert.equal(scanText('.npmrc', '//registry.npmjs.org/:_authToken="${NPM_TOKEN}"\n').length, 0, 'a quoted lone interpolation in .npmrc is a reference');
-    assert.equal(scanText('app/settings.py', '    _password = None\n').length, 0, 'the npm rule applies to .npmrc files only');
-    assert.ok(scanText('ci/setup.sh', 'echo "//registry.npmjs.org/:_authToken=npm_realtokenvalue0123" > ~/.npmrc\n').length > 0, '_authToken counts in any file'); // orchestrator:allow-secret (test fixture)
+    assert.equal(auth('\uFEFF_authToken=abc123\n'), true, 'BOM');
+    assert.equal(auth('\u00EF\u00BB\u00BF_authToken=abc123\n'), true, 'BOM read as latin1');
+    assert.equal(auth(Buffer.from('_authToken=abc123\n', 'utf16le').toString('latin1')), true, 'UTF-16 (NUL padding)');
+    assert.equal(auth(`${'x'.repeat(5000)}\n_authToken=abc123\n`), true, 'after a long line');
+    // References and non-credentials.
+    for (const ok of ['//registry.npmjs.org/:_authToken=${NPM_TOKEN}', '_authToken="${NPM_TOKEN}"', '_authToken=', '; _authToken=abc', '# _authToken=abc', 'always-auth=true'])
+      assert.equal(auth(`${ok}\n`), false, ok);
+    // Outside .npmrc only real npm tokens count: common safe code is not flagged.
+    for (const code of ['echo "//registry.npmjs.org/:_authToken=${{ secrets.NPM_TOKEN }}" > ~/.npmrc', '_authToken=$NPM_TOKEN', 'private _authToken = \'\';', '    _password = None'])
+      assert.equal(scanText('ci/setup.sh', `${code}\n`).length, 0, code);
     assert.ok(scanText('notes.txt', `token npm_${'a1B2'.repeat(9)}\n`).some((h) => h.rule === 'npm-token'), 'npm_ tokens anywhere');
     assert.ok(scanText('.NPMRC', '_auth=dXNlcjpwYXNz\n').length > 0, 'case-insensitive .npmrc'); // orchestrator:allow-secret (test fixture)
-    writeFileSync(join(dir, '.npmrc'), `${'x'.repeat(5000)} //registry.npmjs.org/:_authToken=npm_realtokenvalue0123\n`); // orchestrator:allow-secret (test fixture)
-    assert.ok(scanTree(dir).length > 0, 'a long line in .npmrc is still scanned');
     writeFileSync(join(dir, '.npmrc'), Buffer.concat([Buffer.from('//registry.npmjs.org/:_authToken=npm_realtokenvalue0123\n'), Buffer.alloc(16, 0)])); // orchestrator:allow-secret (test fixture)
-    assert.equal(scanTree(dir).some((h) => h.rule === 'npm-auth-token'), true, 'a binary-padded .npmrc is still scanned');
+    assert.equal(scanTree(dir).some((h) => h.rule === 'npm-auth'), true, 'a binary-padded .npmrc is still scanned');
+    assert.equal(scanTree(dir, { exhaustive: true, includeDeps: true }).some((h) => h.rule === 'npm-auth'), true, 'exhaustive release scan');
     const padded = `+${'x'.repeat(5000)} //registry.npmjs.org/:_authToken=npm_realtokenvalue0123`; // orchestrator:allow-secret (test fixture)
     assert.ok(scanDiff(`+++ b/.npmrc\n@@ -0,0 +1 @@\n${padded}\n`).length > 0, 'a long added .npmrc line in a diff is scanned');
   } finally { rmSync(dir, { recursive: true, force: true }); }
