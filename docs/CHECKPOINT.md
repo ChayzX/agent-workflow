@@ -3,6 +3,26 @@
 This file is the durable hand-off for the session building this platform. Update it at each
 milestone boundary.
 
+## HAND-OFF (2026-11-29 17:20 CST): gates unblocked; network open except the Oracle VM; deployed 040214f
+- Root causes of the overnight Modmallow gate loops, all fixed and live:
+  (a) gates had no network and no dependency install: security.gateNetwork=true, and Modmallow's npm gates are
+      prefixed with `npm ci` (settings backed up). The proper fix is #92;
+  (b) the secret scan forbade any .npmrc by name, so every gate errored: #94 (npmrcHits parses .npmrc like npm's ini
+      and fails closed; npm_ tokens anywhere; release and self-package scans are exhaustive). The other session's
+      bfcc53c was kept, and this session finished the PR;
+  (c) a memory deadlock: gating items held their work VMs while gate VMs were refused for RAM. #96 releases idle
+      work VMs while an item waits (merged 040214f); the Windows host.json reserve.ram_mib is 2048 (backup
+      host.json.bak-20261129-reserve). NOTE: the Windows worker had been running since 11-28 17:40, so earlier
+      host.py deploys only went live when it was restarted (Stop-Process on the python worker, then
+      Start-ScheduledTask AIDevVM-Worker; Stop-ScheduledTask alone does not stop it).
+- #93: egress open mode (operator decision: everything except their Oracle VM). Config: egress.open=true; denyHosts =
+  the Oracle host names; denyAddresses = the Oracle public IPs plus its tailnet v4 and v6 (config backed up). Verified
+  live: the Oracle VM is refused by tailnet IP, public IP and name; github.com:22, the LAN and the internet are
+  allowed; loopback is refused. Known cosmetic: the proxy startup line still counts allowlist patterns in open mode.
+- #95: capacity refusals never page the operator; the outage event is re-emitted when the cause changes kind.
+- Unblocked all 87 blocked items (4 roots plus 83 dependents) after the gate fixes.
+- Open: #97 (flaky lost-lease test), #92, #87, #85, #83; the gaming-mode WIP is on branch feat/gaming-mode (no PR).
+
 ## HAND-OFF (2026-11-29 03:20 CST): liveness panel, VM-less debates, concurrency up; deployed 41d81fc
 - #91 (APPROVE at 956dc16, merged 2823da5): dashboard System panel with the supervisor heartbeat (every 10 s; "not
   responding" after 60 s), background jobs (gates per work item, with elapsed time), running tasks, last activity, and
