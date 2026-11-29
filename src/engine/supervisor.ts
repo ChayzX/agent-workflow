@@ -461,7 +461,8 @@ export class Supervisor {
     // An opted-in read-only text task runs here with no tools at all instead of taking a VM (vm.localTextTasks).
     // The token is read once here; any problem with it (missing, not a regular file, loose mode) keeps the VM path.
     const token = (() => { try { return route.provider === 'claude' ? readSecret(credentialFiles(ctx).claude, 'Claude token').trim() || null : null; } catch { return null; } })();
-    const local = this.vmPool.enabled && runsLocalWithoutTools(ctx.cfg, task, !!adapter.capabilities().toolless, !!token);
+    const local = this.vmPool.enabled && runsLocalWithoutTools(ctx.cfg, task, !!adapter.capabilities().toolless, !!token)
+      && !!(await adapter.toollessVerified?.().catch(() => false));
     if (this.vmPool.enabled && !local) {
       const keepAlive = setInterval(() => { if (!ctx.queue.heartbeat(task.id, this.instanceId, ctx.cfg.supervisor.leaseMs, null)) ac.abort(); }, ctx.cfg.supervisor.heartbeatMs);
       try {

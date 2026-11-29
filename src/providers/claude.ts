@@ -31,6 +31,15 @@ export class ClaudeAdapter implements ProviderAdapter {
     };
   }
 
+  /** Mode 'none' (--tools "" etc.) was verified on Claude Code 2.1.332; other versions keep the VM path. */
+  private toolless: { ok: boolean; at: number } | null = null;
+  async toollessVerified(): Promise<boolean> {
+    if (this.toolless && Date.now() - this.toolless.at < 10 * 60_000) return this.toolless.ok;
+    const d = await this.detect().catch(() => ({ installed: false, version: undefined }));
+    this.toolless = { ok: d.installed && toollessVersionOk(d.version ?? ''), at: Date.now() };
+    return this.toolless.ok;
+  }
+
   async detect(): Promise<DetectResult> {
     const r = await this.quick(['--version']);
     if (r.spawnError || r.exitCode !== 0) return { installed: false, error: r.spawnError ?? r.stderr.slice(0, 300) };
@@ -205,4 +214,10 @@ export function parseClaudeRateLimit(info: Record<string, unknown>): RateLimitOb
     o.resetsAt = o.resetsAt ?? ms(info.resetsAt);
   }
   return out;
+}
+
+/** Claude Code versions on which mode 'none' was verified to disable every tool: 2.1.x from 2.1.332. */
+export function toollessVersionOk(version: string): boolean {
+  const m = /^(\d+)\.(\d+)\.(\d+)\b/.exec(version.trim());
+  return !!m && m[1] === '2' && m[2] === '1' && Number(m[3]) >= 332;
 }

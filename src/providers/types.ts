@@ -92,6 +92,8 @@ export interface CapacityProbe {
 export interface ProviderAdapter {
   readonly id: ProviderId;
   capabilities(): ProviderCapabilities;
+  /** For toolless adapters: whether the installed CLI version is one where mode 'none' was verified (cached). */
+  toollessVerified?(): Promise<boolean>;
   detect(): Promise<DetectResult>;
   checkAuth(): Promise<AuthResult>;
   probeCapacity(): Promise<CapacityProbe | null>;

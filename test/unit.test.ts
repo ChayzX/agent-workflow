@@ -418,6 +418,10 @@ test('local text tasks (#89): claude mode none disables every tool; only opted-i
   const cfg = defaultConfig('/tmp/x');
   const a = new ClaudeAdapter({ ...cfg.providers.claude!, command: 'claude' }, new ManualClock(), {});
   assert.equal(a.capabilities().toolless, true);
+  const { toollessVersionOk } = await import('../src/providers/claude.js');
+  assert.equal(toollessVersionOk('2.1.332 (Claude Code)'), true);
+  assert.equal(toollessVersionOk('2.1.400'), true);
+  for (const v of ['2.1.331', '2.2.0', '3.0.0', '1.9.999', '', 'garbage']) assert.equal(toollessVersionOk(v), false, v);
   const args = a.buildArgs({ prompt: 'x', cwd: '/tmp', mode: 'none', timeoutMs: 1000, env: {} } as any, 'sid');
   const t = args.indexOf('--tools');
   assert.ok(t > 0 && args[t + 1] === '', '--tools "" disables built-in tools');
