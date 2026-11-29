@@ -481,3 +481,18 @@ test('egress: "*" opens public hosts; deny lists and internal addresses still re
   c.egress.denyAddresses = []; c.egress.denyHosts = ['*.pantry.example']; assert.throws(() => validateConfig(c), /denyHosts/);
   c.egress.denyHosts = ['.pantry.example', 'oracle.example.com']; c.egress.allowHosts = ['*']; assert.doesNotThrow(() => validateConfig(c));
 });
+
+test('egress open mode (operator decision): everything except the deny lists, including LAN, IP literals and any port', async () => {
+  const { hostDecision, EgressProxy } = await import('../src/vm/egress-proxy.js');
+  const open = { allowHosts: [], denyHosts: ['.oracle-vm.example'], allowPorts: [443], allowClients: [], open: true, denyAddresses: ['198.51.100.7', '100.78.0.0/16'] };
+  assert.equal(hostDecision(open, 'github.com', 22).ok, true, 'any port');
+  assert.equal(hostDecision(open, '192.168.1.10', 8080).ok, true, 'IP literals and LAN');
+  assert.equal(hostDecision(open, 'vm.oracle-vm.example', 22).ok, false, 'denied names still refused');
+  const dns: Record<string, string[]> = { 'alias.example.net': ['198.51.100.7'], 'lan.example.net': ['192.168.1.5'] };
+  const proxy = new EgressProxy({ ...open, listen: '127.0.0.1', port: 0, logFile: null, cacheDir: null, cacheMaxMb: 1, resolve: async (h) => dns[h] ?? [] }) as any;
+  assert.match((await proxy.decide('127.0.0.1', 'alias.example.net', 22)).reason, /denied address/, 'Oracle VM unreachable by alias');
+  assert.match((await proxy.decide('127.0.0.1', '198.51.100.7', 22)).reason, /denied address/, 'Oracle VM unreachable by IP literal');
+  assert.match((await proxy.decide('127.0.0.1', '100.78.181.15', 22)).reason, /denied address/, 'Oracle VM unreachable over the tailnet');
+  assert.equal((await proxy.decide('127.0.0.1', 'lan.example.net', 445)).ok, true, 'LAN reachable in open mode');
+  assert.equal((await proxy.decide('127.0.0.1', '[2001:4860:4860::8888]', 443)).ok, true, 'bracketed v6 literal');
+});

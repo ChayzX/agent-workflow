@@ -19,6 +19,11 @@ export interface EgressPolicy {
   allowHosts: string[]; denyHosts: string[]; allowPorts: number[]; allowClients: string[];
   /** IPs or CIDRs refused after DNS whatever name led there (e.g. the operator's own servers). */
   denyAddresses?: string[];
+  /**
+   * Open mode (operator decision): any host name or IP literal, any port, internal addresses included. Only denyHosts
+   * and denyAddresses still refuse.
+   */
+  open?: boolean;
 }
 
 /** A BlockList of denyAddresses entries ("1.2.3.4", "1.2.3.0/24", "2001:db8::1", "2001:db8::/32"); throws on a bad entry. */
@@ -67,7 +72,14 @@ function matches(host: string, pattern: string): boolean {
 /** Name-level decision (before DNS). */
 export function hostDecision(policy: EgressPolicy, rawHost: string, port: number): { ok: true } | { ok: false; reason: string } {
   const host = normalizeHost(rawHost);
-  if (isIP(host) || isIP(host.replace(/^\[|\]$/g, ''))) return { ok: false, reason: 'IP literals are not allowed; use an allowlisted host name' };
+  const literal = isIP(host) || isIP(host.replace(/^\[|\]$/g, ''));
+  if (policy.open) {
+    // Open mode: only the deny lists apply (an IP literal is checked against denyAddresses after "resolution").
+    if (!literal && !HOST_RE.test(host)) return { ok: false, reason: 'invalid host name' };
+    if (!literal && policy.denyHosts.some((d) => matches(host, d))) return { ok: false, reason: 'host is on the deny list' };
+    return { ok: true };
+  }
+  if (literal) return { ok: false, reason: 'IP literals are not allowed; use an allowlisted host name' };
   if (!HOST_RE.test(host)) return { ok: false, reason: 'invalid host name' };
   if (!policy.allowPorts.includes(port)) return { ok: false, reason: `port ${port} is not allowed` };
   if (policy.denyHosts.some((d) => matches(host, d))) return { ok: false, reason: 'host is on the deny list' };
@@ -105,7 +117,8 @@ export class EgressProxy {
   constructor(private opts: EgressOptions) {
     this.denied = addressBlockList(opts.denyAddresses ?? []);
     // Every subnet this host is on counts as internal, including global IPv6 /64s that isInternalAddress cannot know.
-    for (const list of Object.values(networkInterfaces())) for (const i of list ?? []) {
+    // Open mode allows internal addresses by decision, so the LAN is not added there.
+    if (!opts.open) for (const list of Object.values(networkInterfaces())) for (const i of list ?? []) {
       if (i.internal) continue; // loopback: already internal (and test servers run there)
       const [ip, bits] = i.cidr?.split('/') ?? [];
       if (ip && bits) this.denied.addSubnet(ip, Number(bits), i.family === 'IPv6' ? 'ipv6' : 'ipv4');
@@ -126,10 +139,11 @@ export class EgressProxy {
   /** Resolve and pick a public address; refuse if any resolved address is internal. */
   private async target(host: string): Promise<{ ok: true; addr: string } | { ok: false; reason: string }> {
     let addrs: string[];
-    try { addrs = this.opts.resolve ? await this.opts.resolve(host) : (await lookup(host, { all: true, verbatim: true })).map((x) => x.address); }
+    const bare = host.replace(/^\[|\]$/g, '');
+    try { addrs = isIP(bare) ? [bare] : this.opts.resolve ? await this.opts.resolve(host) : (await lookup(host, { all: true, verbatim: true })).map((x) => x.address); }
     catch { return { ok: false, reason: 'name does not resolve' }; }
     if (!addrs.length) return { ok: false, reason: 'name does not resolve' };
-    const internal = addrs.filter((a) => isInternalAddress(a) && !(this.opts.allowLoopbackForTests && (a === '127.0.0.1' || a === '::1')));
+    const internal = this.opts.open ? [] : addrs.filter((a) => isInternalAddress(a) && !(this.opts.allowLoopbackForTests && (a === '127.0.0.1' || a === '::1')));
     if (internal.length) return { ok: false, reason: `resolves to an internal address (${internal[0]})` };
     // Any denied address refuses the name: a resolver could otherwise rotate to it on a retry.
     const blocked = addrs.find((a) => addressDenied(this.denied, a));

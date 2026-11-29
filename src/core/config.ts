@@ -72,6 +72,7 @@ export interface Config {
     allowHosts: string[];            // exact host names, or ".suffix" for a domain and its subdomains
     denyHosts: string[];             // always refused (e.g. Pantry Bot), checked before the allowlist
     denyAddresses: string[];         // IPs/CIDRs refused after DNS, whatever the name (e.g. the operator's Oracle host)
+    open: boolean;                   // operator decision: any host/IP/port incl. LAN; only denyHosts/denyAddresses refuse
     allowPorts: number[];
     allowClients: string[];          // source addresses allowed to use the proxy (127.0.0.1: the guests' tunnels); empty = any
     cacheDir: string | null;         // cache for plain-HTTP Debian package downloads (null = <home>/egress-cache)
@@ -157,7 +158,7 @@ export function defaultConfig(home = defaultHome()): Config {
         // Node.js release tarballs: `devvm image-build` installs Node 22 with `n` (Debian 13 ships Node 20, Claude Code needs 22)
         'nodejs.org',
       ],
-      denyHosts: [], denyAddresses: [], allowPorts: [443, 80], allowClients: [], cacheDir: null, cacheMaxMb: 4096,
+      denyHosts: [], denyAddresses: [], open: false, allowPorts: [443, 80], allowClients: [], cacheDir: null, cacheMaxMb: 4096,
     },
     notify: {
       backend: 'none', timezone: 'America/Chicago', quietStart: '23:00', quietEnd: '07:00', callNotBefore: '07:15',
