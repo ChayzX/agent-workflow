@@ -20,7 +20,7 @@ import type { Ctx } from '../engine/ctx.js';
 import type { TaskRow } from '../core/types.js';
 import { scanTree } from '../security/secrets.js';
 import { git, type Workspace } from '../git/git.js';
-import { checkDevVmExecutable, devvm, devvmEnv, EX_SSH, EX_UNAVAILABLE, resolveDevVm } from './devvm.js';
+import { CAPACITY_WAIT, checkDevVmExecutable, devvm, devvmEnv, EX_SSH, EX_UNAVAILABLE, resolveDevVm } from './devvm.js';
 
 export type LeasePurpose = 'work' | 'review' | 'warm';
 export interface LeaseRow {
@@ -84,7 +84,8 @@ export class VmPool {
   held(): boolean { return this.hostPaused || this.ctx.clock.now() < this.holdUntil; }
   holdStatus(): { until: number; reason: string } | null { return this.holdReason ? { until: this.holdUntil, reason: this.holdReason } : null; }
   private hold(reason: string, ms = this.ctx.cfg.vm.unavailableRetryMin * 60_000): void {
-    const first = !this.holdReason;
+    // A new event also when the cause changes kind (busy <-> a real failure): escalation reads the latest one.
+    const first = !this.holdReason || CAPACITY_WAIT.test(this.holdReason) !== CAPACITY_WAIT.test(reason);
     this.restoredHold = false;
     this.holdUntil = this.ctx.clock.now() + ms;
     this.holdReason = reason.slice(0, 500);

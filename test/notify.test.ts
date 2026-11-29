@@ -109,6 +109,14 @@ test('live finding: a full VM host (memory, slot, VM count) waits but never page
     h.ctx.events.emit('vm.unavailable', 'agent work is waiting for the VM host: Host disk reserve would be breached', { level: 'warn' });
     await at(h, esc, chicago(9, 20));
     assert.equal(h.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM waits WHERE kind='backend' AND resolved_at IS NULL")!.n, 1, 'disk full still needs the operator');
+    // Through the real hold path: busy first, then the host really fails, must still reach the operator.
+    const { holdGates } = await import('../src/engine/gate-backend.js');
+    holdGates(h.ctx, 'devvm: unavailable: Aggregate ram_mib limit reached');
+    await at(h, esc, chicago(9, 30));
+    assert.equal(h.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM waits WHERE ref='gates.backend_unavailable' AND resolved_at IS NULL")!.n, 0, 'busy: no wait');
+    holdGates(h.ctx, 'devvm: unavailable: Guest did not finish cloud-init before the SSH deadline');
+    await at(h, esc, chicago(9, 40));
+    assert.equal(h.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM waits WHERE ref='gates.backend_unavailable' AND resolved_at IS NULL")!.n, 1, 'a real failure after busy escalates');
   } finally { h.cleanup(); }
 });
 

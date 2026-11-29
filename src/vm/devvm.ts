@@ -165,3 +165,6 @@ export async function devvmSupportsStatusFile(executable: string): Promise<boole
   const r = await devvm(executable, ['gate', '--help'], { timeoutMs: 20_000 });
   return r.exitCode === 0 && r.stdout.includes('--status-file');
 }
+
+/** Host refusals that only mean "busy": they clear on their own when running VMs finish, so they are not escalated. */
+export const CAPACITY_WAIT = /Aggregate (cpus|ram_mib|disk_gib) limit|Host RAM reserve would be breached|No SSH port is available|Concurrent VM limit reached/i;

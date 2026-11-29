@@ -6,6 +6,7 @@
 // tracked durably per calendar day / month (in notify.timezone). Timers and usage live in SQLite: a restart neither
 // loses nor duplicates them. The delivery channel is a Notifier (AgentRing, none, or a fake in tests).
 import type { Ctx } from '../engine/ctx.js';
+import { CAPACITY_WAIT } from '../vm/devvm.js';
 
 export interface Notifier {
   readonly name: string;
@@ -17,9 +18,6 @@ export interface Notifier {
 }
 
 /** Channel used until agentring is configured: nothing is delivered, everything is recorded as not sent. */
-/** Host refusals that only mean "busy": they clear on their own when running VMs finish, so they are not escalated. */
-export const CAPACITY_WAIT = /Aggregate (cpus|ram_mib|disk_gib) limit|Host RAM reserve would be breached|No SSH port is available|Concurrent VM limit reached/i;
-
 export class NullNotifier implements Notifier {
   readonly name = 'none';
   async sendMessage(): Promise<{ ok: boolean; error?: string }> { return { ok: false, error: 'no notification channel configured (notify.backend)' }; }

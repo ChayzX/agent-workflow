@@ -4,7 +4,7 @@
 // closed; gates never fall back to running on this host.
 import type { Config } from '../core/config.js';
 import type { Ctx } from './ctx.js';
-import { checkDevVmExecutable, devvm, devvmSupportsStatusFile } from '../vm/devvm.js';
+import { CAPACITY_WAIT, checkDevVmExecutable, devvm, devvmSupportsStatusFile } from '../vm/devvm.js';
 
 export type GateBackendKind = 'local' | 'devvm';
 
@@ -87,7 +87,8 @@ export function assertGatesRunnable(ctx: Ctx): void {
 /** The backend could not run a gate: wait, and tell the operator once per outage. */
 export function holdGates(ctx: Ctx, reason: string): void {
   const s = state(ctx.cfg);
-  const first = !s.holdReason;
+  // A new event also when the cause changes kind (busy <-> a real failure): escalation reads the latest one.
+  const first = !s.holdReason || CAPACITY_WAIT.test(s.holdReason) !== CAPACITY_WAIT.test(reason);
   s.holdUntil = ctx.clock.now() + ctx.cfg.vm.unavailableRetryMin * 60_000;
   s.holdReason = reason.slice(0, 500);
   if (first) {
