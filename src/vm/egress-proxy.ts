@@ -113,11 +113,11 @@ export function isInternalAddress(addr: string): boolean {
 }
 
 /** Refused even in open mode: loopback and IPv6 transition forms that carry an IPv4 address (deny lists cannot see
- * the embedded v4). A BlockList parses every textual form, so non-canonical literals (0:0:0:0:0:0:0:1) match too. */
+ * the embedded v4): every NAT64 placement under 64:ff9b::/32, 6to4, Teredo (2001::/32). A BlockList parses every textual form, so non-canonical literals (0:0:0:0:0:0:0:1) match too. */
 const OPEN_REFUSED = (() => {
   const b = new BlockList();
   b.addSubnet('127.0.0.0', 8, 'ipv4'); b.addSubnet('0.0.0.0', 8, 'ipv4'); // also matches their ::ffff: forms
-  for (const [net, bits] of [['::', 128], ['::1', 128], ['::', 96], ['::ffff:0:0:0', 96], ['64:ff9b::', 96], ['64:ff9b:1::', 48], ['2002::', 16]] as const) b.addSubnet(net, bits, 'ipv6');
+  for (const [net, bits] of [['::', 128], ['::1', 128], ['::', 96], ['::ffff:0:0:0', 96], ['64:ff9b::', 32], ['2002::', 16], ['2001::', 32]] as const) b.addSubnet(net, bits, 'ipv6');
   return b;
 })();
 export function openModeRefused(addr: string): boolean {
