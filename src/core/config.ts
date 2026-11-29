@@ -61,6 +61,8 @@ export interface Config {
     review: { cpus: number; ramMib: number; diskGib: number };
     warmPool: number;                // spare VMs kept booted while some project has runnable work
     maxLeases: number;               // concurrent agent VMs (the host's own admission limits still apply)
+    /** Read-only text tasks run on the control plane with no tools (adapters that support it), not in a VM. Opt-in. */
+    localTextTasks: string[];
     egressProxy: string | null;      // http://127.0.0.1:3128 — the proxy as guests see it (their SSH tunnel) and as the controller reaches it
     codexAuthWriteBack: boolean;     // keep Codex's refreshed auth.json from a VM (operator decision; default off)
   };
@@ -100,6 +102,10 @@ const baseProvider = (command: string): ProviderConfig => ({
   allowApiKeyBilling: false,
 });
 
+/** Task kinds that need no workspace or tools, and so may run on the control plane (vm.localTextTasks). */
+// `answer` is excluded: its prompt asks the agent to inspect the repository, which a tool-less run cannot do.
+export const LOCAL_TEXT_KINDS = ['plan', 'debate_propose', 'debate_evaluate', 'debate_rebut', 'debate_final', 'debate_decide'];
+
 export function defaultConfig(home = defaultHome()): Config {
   return {
     home,
@@ -137,7 +143,7 @@ export function defaultConfig(home = defaultHome()): Config {
       command: null, unavailableRetryMin: 5, gate: { cpus: 2, ramMib: 2048, diskGib: 12 },
       agent: { cpus: 4, ramMib: 8192, diskGib: 32, ttlMinutes: 240, renewBeforeMin: 45 },
       review: { cpus: 2, ramMib: 4096, diskGib: 24 },
-      warmPool: 1, maxLeases: 4, egressProxy: null, codexAuthWriteBack: false,
+      warmPool: 1, maxLeases: 4, localTextTasks: [], egressProxy: null, codexAuthWriteBack: false,
     },
     egress: {
       listen: '127.0.0.1', port: 3128, // guests reach it only through the controller's SSH tunnel
@@ -219,6 +225,8 @@ export function validateConfig(cfg: Config): void {
   }
   if (!Number.isInteger(cfg.vm.warmPool) || cfg.vm.warmPool < 0) errs.push('vm.warmPool must be an integer >= 0');
   pos(cfg.vm.maxLeases, 'vm.maxLeases');
+  const lt = cfg.vm.localTextTasks ?? [];
+  if (!Array.isArray(lt) || lt.some((k) => !LOCAL_TEXT_KINDS.includes(k))) errs.push(`vm.localTextTasks may only list: ${LOCAL_TEXT_KINDS.join(', ')}`);
   const n = cfg.notify;
   if (!['none', 'fake', 'agentring'].includes(n.backend)) errs.push('notify.backend must be "none", "agentring" (or "fake" for tests)');
   try { new Intl.DateTimeFormat('en-US', { timeZone: n.timezone }); } catch { errs.push(`notify.timezone ${n.timezone} is not a valid IANA time zone`); }

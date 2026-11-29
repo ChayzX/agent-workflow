@@ -17,6 +17,8 @@ export interface ProviderCapabilities {
   usageLimitDetection: 'provider-reset-time' | 'message-parse' | 'none';
   capacityProbe: 'non-model' | 'none';     // can we check remaining capacity without spending model usage?
   usageReporting: 'tokens' | 'tokens+cost-estimate' | 'none';
+  /** The CLI can run with every tool and MCP server disabled (mode 'none'), verified for this adapter. */
+  toolless?: boolean;
 }
 
 export interface ProviderEvent {
@@ -35,7 +37,7 @@ export interface RateLimitObservation {
 export interface ExecRequest {
   prompt: string;
   cwd: string;
-  mode: 'read-only' | 'workspace-write';
+  mode: 'read-only' | 'workspace-write' | 'none'; // none: no tools at all (text in, structured text out)
   model?: string | null;
   effort?: string | null;
   outputSchema?: Record<string, unknown>;
@@ -90,6 +92,8 @@ export interface CapacityProbe {
 export interface ProviderAdapter {
   readonly id: ProviderId;
   capabilities(): ProviderCapabilities;
+  /** For toolless adapters: whether the installed CLI version is one where mode 'none' was verified (cached). */
+  toollessVerified?(): Promise<boolean>;
   detect(): Promise<DetectResult>;
   checkAuth(): Promise<AuthResult>;
   probeCapacity(): Promise<CapacityProbe | null>;

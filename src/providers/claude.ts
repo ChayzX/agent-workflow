@@ -25,10 +25,19 @@ export class ClaudeAdapter implements ProviderAdapter {
   capabilities(): ProviderCapabilities {
     return {
       nonInteractive: true, structuredOutput: 'json-schema', streamingEvents: true, sessionIds: true, resume: true,
-      modelSelection: true, reasoningSelection: true, workdirIsolation: true, sandboxModes: ['read-only', 'workspace-write'],
+      modelSelection: true, reasoningSelection: true, workdirIsolation: true, sandboxModes: ['read-only', 'workspace-write'], toolless: true,
       cancellation: true, authValidation: true, usageLimitDetection: 'provider-reset-time', capacityProbe: 'none',
       usageReporting: 'tokens+cost-estimate',
     };
+  }
+
+  /** Mode 'none' (--tools "" etc.) was verified on Claude Code 2.1.332; other versions keep the VM path. */
+  private toolless: { ok: boolean; at: number } | null = null;
+  async toollessVerified(): Promise<boolean> {
+    if (this.toolless && Date.now() - this.toolless.at < 10 * 60_000) return this.toolless.ok;
+    const d = await this.detect().catch(() => ({ installed: false, version: undefined }));
+    this.toolless = { ok: d.installed && toollessVersionOk(d.version ?? ''), at: Date.now() };
+    return this.toolless.ok;
   }
 
   async detect(): Promise<DetectResult> {
@@ -62,14 +71,18 @@ export class ClaudeAdapter implements ProviderAdapter {
     if (req.effort) args.push('--effort', req.effort);
     if (req.maxTurns ?? this.cfg.maxTurns) args.push('--max-turns', String(req.maxTurns ?? this.cfg.maxTurns));
     if (req.outputSchema) args.push('--json-schema', JSON.stringify(req.outputSchema));
-    if (req.mode === 'read-only') {
+    if (req.mode === 'none') {
+      // No built-in tools, no MCP servers, no skills or slash commands: the model can only answer in text.
+      args.push('--permission-mode', 'dontAsk', '--tools', '', '--strict-mcp-config', '--disable-slash-commands');
+    } else if (req.mode === 'read-only') {
       args.push('--permission-mode', 'dontAsk', '--tools', 'Read,Grep,Glob,Bash', '--allowedTools', ...(req.osReadOnly ? ['Read', 'Grep', 'Glob', 'Bash'] : READ_ONLY_TOOLS));
     } else {
       args.push('--permission-mode', 'acceptEdits', '--allowedTools', ...WRITE_TOOLS);
     }
     args.push('--disallowedTools', ...ALWAYS_DENY);
     args.push('--permission-prompts', 'none');
-    if (this.cfg.extraArgs?.length) args.push(...this.cfg.extraArgs);
+    // Never in mode 'none': extra flags (--tools, --mcp-config, --settings, ...) could bring tools back.
+    if (req.mode !== 'none' && this.cfg.extraArgs?.length) args.push(...this.cfg.extraArgs);
     return args;
   }
 
@@ -201,4 +214,10 @@ export function parseClaudeRateLimit(info: Record<string, unknown>): RateLimitOb
     o.resetsAt = o.resetsAt ?? ms(info.resetsAt);
   }
   return out;
+}
+
+/** Claude Code versions on which mode 'none' was verified to disable every tool: 2.1.x from 2.1.332. */
+export function toollessVersionOk(version: string): boolean {
+  const m = /^(\d+)\.(\d+)\.(\d+)\b/.exec(version.trim());
+  return !!m && m[1] === '2' && m[2] === '1' && Number(m[3]) >= 332;
 }
