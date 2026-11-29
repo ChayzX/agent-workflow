@@ -4,8 +4,9 @@
 // itself. The GitHub token never enters a VM.
 //
 // Leases:
-//  - work:    one per work item, kept from implementation through remediation (so `--resume` / `exec resume` keep
-//             working), destroyed when the item is merged, cancelled or blocked.
+//  - work:    one per work item while an agent works on it; released (idle) while the item waits on gates, review or
+//             the merge, so gate VMs get memory on a memory-bound host. A remediation boots a fresh one (next
+//             generation) and rebuilds the agent's context from checkpoints. Destroyed when merged, cancelled, blocked.
 //  - review:  one per project for read-only tasks (reviews, audits, planning, debates, answers). Implementers never
 //             run in it, so an implementing agent cannot change the reviewer's CLI config, hooks or binaries.
 //  - warm:    pre-provisioned spares (vm.warmPool) adopted by the next work item; kept only while some project has

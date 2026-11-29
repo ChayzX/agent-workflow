@@ -57,7 +57,7 @@ function vmHarness(fake: Fake, tweak: (c: Config) => void = () => {}): Harness {
 
 const done = (x: { status: string }) => ['completed', 'blocked', 'failed'].includes(x.status);
 
-test('agent VMs: one lease per work item reused through remediation; bundle in, patch out; reviews isolated; destroyed on merge', async () => {
+test('agent VMs: work leases per item (released while it waits); bundle in, patch out; reviews isolated; destroyed on merge', async () => {
   const fake = installFake();
   process.env.GITHUB_TOKEN = GH_TOKEN; // present in the supervisor's environment; must never reach a VM
   const h = vmHarness(fake);
@@ -71,13 +71,13 @@ test('agent VMs: one lease per work item reused through remediation; bundle in, 
     // The agents' edits were made inside the (fake) VMs and came back as patches: the product works.
     const main = execFileSync('git', ['-C', join(p.workspace_dir, 'repo.git'), 'show', `${p.default_branch}:src/calc.js`], { encoding: 'utf8' });
     assert.match(main, /a \+ b/);
-    // One work lease per item; W-001's implementation and remediation ran in the same VM (so resume could work).
+    // Work leases belong to their item; a VM may be released while the item waits, so remediation never resumes a
+    // session from an earlier VM (its context is rebuilt from checkpoints).
     const work = db.all<{ work_item_id: string; n: number }>("SELECT work_item_id, COUNT(*) AS n FROM vm_leases WHERE purpose='work' GROUP BY work_item_id");
     assert.ok(work.length >= 2);
-    for (const w of work) assert.equal(w.n, 1, 'exactly one lease per work item');
     const w1 = db.get<{ id: string }>("SELECT id FROM work_items WHERE key='W-001'")!;
-    const w1Leases = new Set(db.all<{ input: string }>("SELECT input FROM tasks WHERE work_item_id=? AND kind IN ('implement','remediate')", w1.id).map((t) => json<{ vmLease?: string }>(t.input, {}).vmLease).filter(Boolean));
-    assert.equal(w1Leases.size, 1, 'implementation and remediation share the item\'s VM');
+    const remModes = db.all<{ mode: string }>("SELECT s.mode FROM sessions s JOIN tasks t ON t.id=s.task_id WHERE t.work_item_id=? AND t.kind='remediate'", w1.id);
+    assert.ok(remModes.every((r) => r.mode !== 'resume'), `remediation never resumes across VMs: ${JSON.stringify(remModes)}`);
     assert.ok(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM tasks WHERE work_item_id=? AND kind='remediate'", w1.id)!.n >= 1);
     // Reviews never ran in an implementer's VM.
     const reviewLeases = db.all<{ input: string }>("SELECT input FROM tasks WHERE kind IN ('review','verify_fix') AND status='succeeded'").map((t) => json<{ vmLease?: string }>(t.input, {}).vmLease).filter(Boolean);
@@ -514,15 +514,22 @@ test('agent VMs (live finding): an idle work VM is released while its item waits
     await drive(h, () => h.sup.workflow.store.workItems(p0.id).length >= 2, p0.id, { maxTicks: 400 });
     const [w1, w2] = h.sup.workflow.store.workItems(p0.id);
     const pool = h.sup.vmPool;
-    const idle = await pool.provision('work', p0.id, w1!.id);
-    const busy = await pool.provision('work', p0.id, w2!.id);
-    h.ctx.db.run("UPDATE work_items SET status='gating' WHERE id IN (?, ?)", w1!.id, w2!.id);
-    h.ctx.db.run("UPDATE projects SET status='active' WHERE id=?", p0.id);
-    pool.claim(busy.id); // a task is still running in this one
-    await pool.reconcile({ runnableWork: true });
     const st = (id: string) => h.ctx.db.get<{ status: string }>('SELECT status FROM vm_leases WHERE id=?', id)!.status;
-    assert.notEqual(st(idle.id), 'ready', 'idle VM of a gating item is released');
-    assert.equal(st(busy.id), 'ready', 'a VM in use is never released');
-    pool.release(busy.id);
+    h.ctx.db.run("UPDATE projects SET status='active' WHERE id=?", p0.id);
+    for (const waiting of ['gating', 'in_review', 'merge_ready', 'merging']) {
+      const idle = await pool.provision('work', p0.id, w1!.id);
+      const busy = await pool.provision('work', p0.id, w2!.id);
+      h.ctx.db.run('UPDATE work_items SET status=? WHERE id IN (?, ?)', waiting, w1!.id, w2!.id);
+      pool.claim(busy.id); // a task is still running in this one
+      await pool.reconcile({ runnableWork: true });
+      assert.notEqual(st(idle.id), 'ready', `idle VM released while ${waiting}`);
+      assert.equal(st(busy.id), 'ready', `a VM in use is never released (${waiting})`);
+      pool.release(busy.id);
+      await pool.reconcile({ runnableWork: true }); // now idle: released too
+    }
+    h.ctx.db.run("UPDATE work_items SET status='implementing' WHERE id=?", w1!.id);
+    const kept = await pool.provision('work', p0.id, w1!.id);
+    await pool.reconcile({ runnableWork: true });
+    assert.equal(st(kept.id), 'ready', 'an implementing item keeps its VM');
   } finally { h.cleanup(); }
 });
