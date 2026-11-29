@@ -65,7 +65,10 @@ export class Workflow {
       if (e instanceof GateBackendUnavailableError) { this.ctx.log.debug('job waiting for gate backend', { key, reason: e.message }); return; }
       this.ctx.events.emit('job.error', `${key}: ${e.message}`, { projectId, level: 'error', data: { stack: e.stack?.slice(0, 2000) } });
       this.ctx.log.error('job failed', { key, error: e.message });
-    }).finally(() => { this.jobs.delete(key); this.ctx.db.run('DELETE FROM meta WHERE key=?', `job:${key}`); this.wake(); });
+    }).finally(() => {
+      this.jobs.delete(key); this.wake();
+      try { this.ctx.db.run('DELETE FROM meta WHERE key=?', `job:${key}`); } catch { /* recovery clears it at the next start */ }
+    });
     this.jobs.set(key, p);
     // Visible to the dashboard (another process may serve it): what runs outside the task queue, since when.
     const wid = /:(wi_[A-Za-z0-9]+)/.exec(key)?.[1];

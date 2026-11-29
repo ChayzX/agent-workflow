@@ -239,7 +239,8 @@ export class Supervisor {
   // ------------------------------------------------------------ tick
   async tick(): Promise<void> {
     this.ticks++;
-    if (this.ctx.clock.now() - this.lastHeartbeat >= 10_000) { this.lastHeartbeat = this.ctx.clock.now(); this.ctx.db.setMeta('supervisor_heartbeat', String(this.lastHeartbeat)); }
+    // abs: a wall-clock step back must not stop the heartbeat.
+    if (Math.abs(this.ctx.clock.now() - this.lastHeartbeat) >= 10_000) { this.lastHeartbeat = this.ctx.clock.now(); this.ctx.db.setMeta('supervisor_heartbeat', String(this.lastHeartbeat)); }
     this.processCommands();
     this.applySandboxApprovals();
     const now = this.ctx.clock.now();
