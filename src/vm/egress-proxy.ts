@@ -13,6 +13,7 @@ import { lookup } from 'node:dns/promises';
 import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
+import { networkInterfaces } from 'node:os';
 
 export interface EgressPolicy {
   allowHosts: string[]; denyHosts: string[]; allowPorts: number[]; allowClients: string[];
@@ -24,7 +25,9 @@ export interface EgressPolicy {
 export function addressBlockList(entries: string[]): BlockList {
   const b = new BlockList();
   for (const raw of entries) {
-    const [ip, bits] = raw.trim().split('/');
+    const parts = raw.trim().split('/');
+    if (parts.length > 2) throw new Error(`egress.denyAddresses: not an IP or CIDR: ${raw}`);
+    const [ip, bits] = parts;
     const family = isIP(ip ?? '') === 6 ? 'ipv6' : isIP(ip ?? '') === 4 ? 'ipv4' : null;
     if (!family) throw new Error(`egress.denyAddresses: not an IP or CIDR: ${raw}`);
     if (bits === undefined) b.addAddress(ip!, family);
@@ -89,14 +92,25 @@ export function isInternalAddress(addr: string): boolean {
   }
   const s = addr.toLowerCase();
   if (s === '::' || s === '::1') return true;
-  return /^(fc|fd|fe8|fe9|fea|feb|ff)/.test(s) || s.startsWith('64:ff9b:') || s.startsWith('2001:db8') || s.startsWith('::ffff:');
+  // ULA, link/site-local (fe80::/10, fec0::/10), multicast, NAT64, documentation, IPv4-mapped, IPv4-compatible (::/96,
+  // and the rest of ::/8) and 6to4 (2002::/16 embeds a v4 address).
+  return /^(fc|fd|fe[89ab]|fe[cdef]|ff)/.test(s) || s.startsWith('64:ff9b:') || s.startsWith('2001:db8') || s.startsWith('::ffff:')
+    || /^::[0-9a-f.]/.test(s) || /^0{0,4}:/.test(s) || s.startsWith('2002:');
 }
 
 export class EgressProxy {
   private server: Server | null = null;
   readonly stats = { allowed: 0, denied: 0, cacheHits: 0 };
   private denied: BlockList;
-  constructor(private opts: EgressOptions) { this.denied = addressBlockList(opts.denyAddresses ?? []); }
+  constructor(private opts: EgressOptions) {
+    this.denied = addressBlockList(opts.denyAddresses ?? []);
+    // Every subnet this host is on counts as internal, including global IPv6 /64s that isInternalAddress cannot know.
+    for (const list of Object.values(networkInterfaces())) for (const i of list ?? []) {
+      if (i.internal) continue; // loopback: already internal (and test servers run there)
+      const [ip, bits] = i.cidr?.split('/') ?? [];
+      if (ip && bits) this.denied.addSubnet(ip, Number(bits), i.family === 'IPv6' ? 'ipv6' : 'ipv4');
+    }
+  }
 
   private log(entry: Record<string, unknown>): void {
     if (!this.opts.logFile) return;
@@ -181,7 +195,9 @@ export class EgressProxy {
     const port = Number(url.port || 80);
     const d = await this.decide(client, url.hostname, port);
     if (!d.ok) { this.deny('http', client, url.hostname, port, d.reason); res.writeHead(403, { 'Content-Type': 'text/plain' }).end(`egress refused: ${d.reason}\n`); return; }
-    const cacheable = req.method === 'GET' && !!this.opts.cacheDir && /\.(deb|udeb)$/.test(url.pathname);
+    // Only hosts allowlisted by name (never via "*") may fill the control plane's disk cache.
+    const cacheable = req.method === 'GET' && !!this.opts.cacheDir && /\.(deb|udeb)$/.test(url.pathname)
+      && this.opts.allowHosts.some((a) => a !== '*' && matches(normalizeHost(url.hostname), a));
     const key = cacheable ? join(this.opts.cacheDir!, createHash('sha256').update(url.href).digest('hex')) : null;
     if (key && existsSync(key)) {
       this.stats.cacheHits++; this.stats.allowed++;
@@ -202,8 +218,15 @@ export class EgressProxy {
         mkdirSync(this.opts.cacheDir!, { recursive: true, mode: 0o700 });
         const tmp = `${key}.${randomBytes(4).toString('hex')}.part`;
         const file = createWriteStream(tmp, { mode: 0o600 });
+        // A download larger than the whole cache is never kept (and cannot fill the disk while it streams).
+        let bytes = 0;
+        const cap = this.opts.cacheMaxMb * 1024 * 1024;
+        ur.on('data', (chunk: Buffer) => {
+          bytes += chunk.length;
+          if (bytes > cap && !file.destroyed) { ur.unpipe(file); file.destroy(); try { unlinkSync(tmp); } catch { /* gone */ } }
+        });
         ur.pipe(file);
-        ur.on('end', () => file.end(() => { try { renameSync(tmp, key); this.evict(); } catch { /* ignore */ } }));
+        ur.on('end', () => { if (!file.destroyed) file.end(() => { try { renameSync(tmp, key); this.evict(); } catch { /* ignore */ } }); });
         ur.on('error', () => { file.destroy(); try { unlinkSync(tmp); } catch { /* gone */ } });
       }
       ur.pipe(res);

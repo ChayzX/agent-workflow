@@ -469,4 +469,15 @@ test('egress: "*" opens public hosts; deny lists and internal addresses still re
   assert.match((await proxy.decide('127.0.0.1', 'oracle-alias.example.net', 443)).reason, /denied address/, 'any denied address refuses the name');
   assert.equal((await proxy.decide('127.0.0.1', 'ok.example.net', 443)).ok, true);
   assert.match((await proxy.decide('127.0.0.1', 'lan.example.net', 443)).reason, /internal address/, 'LAN still refused with "*"');
+  // A global (non-documentation) v6 deny entry goes through decide(); edge v6 ranges are internal.
+  const p6 = new EgressProxy({ ...policy, denyAddresses: ['2a01:4f8:1:2::/64'], listen: '127.0.0.1', port: 0, logFile: null, cacheDir: null, cacheMaxMb: 1, resolve: async () => ['2a01:4f8:1:2::9'] }) as any;
+  assert.match((await p6.decide('127.0.0.1', 'v6.example.net', 443)).reason, /denied address/);
+  for (const a of ['::a00:1', '::ffff:7f00:1', '64:ff9b::a00:1', 'fec0::1', '2002:a00:1::1', '::1']) assert.ok(isInternalAddress(a), a);
+  assert.ok(!isInternalAddress('2606:4700::1'), 'ordinary global v6 is public');
+  assert.throws(() => addressBlockList(['1.2.3.4/24/junk']), /not an IP or CIDR/);
+  const { defaultConfig, validateConfig } = await import('../src/core/config.js');
+  const c = defaultConfig('/tmp/x');
+  c.egress.denyAddresses = ['1.2.3.4/24/x']; assert.throws(() => validateConfig(c), /denyAddresses/);
+  c.egress.denyAddresses = []; c.egress.denyHosts = ['*.pantry.example']; assert.throws(() => validateConfig(c), /denyHosts/);
+  c.egress.denyHosts = ['.pantry.example', 'oracle.example.com']; c.egress.allowHosts = ['*']; assert.doesNotThrow(() => validateConfig(c));
 });

@@ -227,10 +227,15 @@ export function validateConfig(cfg: Config): void {
   }
   if (!Number.isInteger(cfg.vm.warmPool) || cfg.vm.warmPool < 0) errs.push('vm.warmPool must be an integer >= 0');
   pos(cfg.vm.maxLeases, 'vm.maxLeases');
+  // Host patterns: "*" (allow lists only), exact names, or ".suffix". Anything else would silently never match.
+  const hostPattern = /^\.?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/i;
+  for (const h of cfg.egress.allowHosts ?? []) if (h !== '*' && !hostPattern.test(h)) errs.push(`egress.allowHosts: not "*", a host name or ".suffix": ${h}`);
+  for (const h of cfg.egress.denyHosts ?? []) if (!hostPattern.test(h)) errs.push(`egress.denyHosts: not a host name or ".suffix": ${h}`);
   for (const d of cfg.egress.denyAddresses ?? []) {
-    const [ip, bits] = String(d).split('/');
+    const parts = String(d).split('/');
+    const [ip, bits] = parts;
     const fam = isIP(ip ?? '');
-    if (!fam || (bits !== undefined && !(/^\d+$/.test(bits) && Number(bits) <= (fam === 4 ? 32 : 128)))) errs.push(`egress.denyAddresses: not an IP or CIDR: ${d}`);
+    if (parts.length > 2 || !fam || (bits !== undefined && !(/^\d+$/.test(bits) && Number(bits) <= (fam === 4 ? 32 : 128)))) errs.push(`egress.denyAddresses: not an IP or CIDR: ${d}`);
   }
   const lt = cfg.vm.localTextTasks ?? [];
   if (!Array.isArray(lt) || lt.some((k) => !LOCAL_TEXT_KINDS.includes(k))) errs.push(`vm.localTextTasks may only list: ${LOCAL_TEXT_KINDS.join(', ')}`);
