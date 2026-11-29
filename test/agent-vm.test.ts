@@ -450,3 +450,23 @@ test('review#67 r2: a reachable but full host is one outage until a VM is provis
     assert.equal(n('vm.available'), 1, 'recovery is announced once a VM is actually provisioned');
   } finally { h.cleanup(); }
 });
+
+test('egress: "*" opens public hosts; deny lists and internal addresses still refuse (operator: full access except Oracle)', async () => {
+  const { hostDecision, addressBlockList, addressDenied, EgressProxy } = await import('../src/vm/egress-proxy.js');
+  const policy = { allowHosts: ['*'], denyHosts: ['.pantry.example.org'], allowPorts: [443, 80], allowClients: [] };
+  assert.deepEqual(hostDecision(policy, 'github.com', 443), { ok: true });
+  assert.equal(hostDecision(policy, 'api.pantry.example.org', 443).ok, false, 'name deny list still applies');
+  assert.equal(hostDecision(policy, '203.0.113.9', 443).ok, false, 'IP literals still refused');
+  assert.equal(hostDecision(policy, 'github.com', 22).ok, false, 'ports still restricted');
+  const list = addressBlockList(['198.51.100.7', '203.0.113.0/24', '2001:db8:abcd::/48']);
+  assert.ok(addressDenied(list, '198.51.100.7') && addressDenied(list, '203.0.113.200') && addressDenied(list, '::ffff:203.0.113.5'));
+  assert.ok(addressDenied(list, '2001:db8:abcd:1::2'));
+  assert.ok(!addressDenied(list, '198.51.100.8') && !addressDenied(list, '2001:db8:abce::1'));
+  assert.throws(() => addressBlockList(['not-an-ip']), /not an IP or CIDR/);
+  assert.throws(() => addressBlockList(['10.0.0.0/33']), /bad prefix/);
+  const dns: Record<string, string[]> = { 'oracle-alias.example.net': ['93.184.216.34', '198.51.100.7'], 'ok.example.net': ['93.184.216.34'], 'lan.example.net': ['192.168.1.5'] };
+  const proxy = new EgressProxy({ ...policy, denyAddresses: ['198.51.100.7'], listen: '127.0.0.1', port: 0, logFile: null, cacheDir: null, cacheMaxMb: 1, resolve: async (h) => dns[h] ?? [] }) as any;
+  assert.match((await proxy.decide('127.0.0.1', 'oracle-alias.example.net', 443)).reason, /denied address/, 'any denied address refuses the name');
+  assert.equal((await proxy.decide('127.0.0.1', 'ok.example.net', 443)).ok, true);
+  assert.match((await proxy.decide('127.0.0.1', 'lan.example.net', 443)).reason, /internal address/, 'LAN still refused with "*"');
+});

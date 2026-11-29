@@ -8,7 +8,7 @@
 // - HTTP: absolute-URI requests (Debian mirrors) are forwarded; package files (.deb) are cached on disk.
 // - Every decision is appended to a JSONL log.
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { connect, isIP, type Socket } from 'node:net';
+import { BlockList, connect, isIP, type Socket } from 'node:net';
 import { lookup } from 'node:dns/promises';
 import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync } from 'node:fs';
@@ -16,6 +16,32 @@ import { join } from 'node:path';
 
 export interface EgressPolicy {
   allowHosts: string[]; denyHosts: string[]; allowPorts: number[]; allowClients: string[];
+  /** IPs or CIDRs refused after DNS whatever name led there (e.g. the operator's own servers). */
+  denyAddresses?: string[];
+}
+
+/** A BlockList of denyAddresses entries ("1.2.3.4", "1.2.3.0/24", "2001:db8::1", "2001:db8::/32"); throws on a bad entry. */
+export function addressBlockList(entries: string[]): BlockList {
+  const b = new BlockList();
+  for (const raw of entries) {
+    const [ip, bits] = raw.trim().split('/');
+    const family = isIP(ip ?? '') === 6 ? 'ipv6' : isIP(ip ?? '') === 4 ? 'ipv4' : null;
+    if (!family) throw new Error(`egress.denyAddresses: not an IP or CIDR: ${raw}`);
+    if (bits === undefined) b.addAddress(ip!, family);
+    else {
+      const n = Number(bits);
+      if (!Number.isInteger(n) || n < 0 || n > (family === 'ipv4' ? 32 : 128)) throw new Error(`egress.denyAddresses: bad prefix: ${raw}`);
+      b.addSubnet(ip!, n, family);
+    }
+  }
+  return b;
+}
+
+/** Whether an address is in the deny list (IPv4-mapped IPv6 is checked as IPv4 too). */
+export function addressDenied(list: BlockList, addr: string): boolean {
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(addr);
+  if (mapped) return list.check(mapped[1]!, 'ipv4');
+  return list.check(addr, isIP(addr) === 6 ? 'ipv6' : 'ipv4');
 }
 export interface EgressOptions extends EgressPolicy {
   listen: string; port: number; logFile: string | null; cacheDir: string | null; cacheMaxMb: number;
@@ -42,7 +68,8 @@ export function hostDecision(policy: EgressPolicy, rawHost: string, port: number
   if (!HOST_RE.test(host)) return { ok: false, reason: 'invalid host name' };
   if (!policy.allowPorts.includes(port)) return { ok: false, reason: `port ${port} is not allowed` };
   if (policy.denyHosts.some((d) => matches(host, d))) return { ok: false, reason: 'host is on the deny list' };
-  if (!policy.allowHosts.some((a) => matches(host, a))) return { ok: false, reason: 'host is not on the allowlist' };
+  // "*" allows any public host name; IP literals, ports, the deny lists and the internal-address check still apply.
+  if (!policy.allowHosts.some((a) => a === '*' || matches(host, a))) return { ok: false, reason: 'host is not on the allowlist' };
   return { ok: true };
 }
 
@@ -68,7 +95,8 @@ export function isInternalAddress(addr: string): boolean {
 export class EgressProxy {
   private server: Server | null = null;
   readonly stats = { allowed: 0, denied: 0, cacheHits: 0 };
-  constructor(private opts: EgressOptions) {}
+  private denied: BlockList;
+  constructor(private opts: EgressOptions) { this.denied = addressBlockList(opts.denyAddresses ?? []); }
 
   private log(entry: Record<string, unknown>): void {
     if (!this.opts.logFile) return;
@@ -89,6 +117,9 @@ export class EgressProxy {
     if (!addrs.length) return { ok: false, reason: 'name does not resolve' };
     const internal = addrs.filter((a) => isInternalAddress(a) && !(this.opts.allowLoopbackForTests && (a === '127.0.0.1' || a === '::1')));
     if (internal.length) return { ok: false, reason: `resolves to an internal address (${internal[0]})` };
+    // Any denied address refuses the name: a resolver could otherwise rotate to it on a retry.
+    const blocked = addrs.find((a) => addressDenied(this.denied, a));
+    if (blocked) return { ok: false, reason: `resolves to a denied address (${blocked})` };
     return { ok: true, addr: addrs[0]! };
   }
 
