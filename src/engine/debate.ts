@@ -25,7 +25,7 @@ export class DebateEngine {
   }
 
   positions(decisionId: string): Position[] {
-    return this.ctx.db.all<Position>('SELECT * FROM decision_positions WHERE decision_id=? ORDER BY created_at', decisionId);
+    return this.ctx.db.all<Position>('SELECT * FROM decision_positions WHERE decision_id=? ORDER BY created_at, rowid', decisionId);
   }
 
   private setStatus(d: DecisionRow, status: DecisionRow['status'], patch: Record<string, string | number | null> = {}): void {
@@ -149,7 +149,7 @@ export class DebateEngine {
           this.ctx.db.run('UPDATE decisions SET consequences=? WHERE id=?', JSON.stringify({ decideAttempt: attempt, unresolved }), d.id);
           return { error: `decision must resolve security objections: ${unresolved.join(' | ')}` };
         }
-        this.setStatus(d, 'decided', { outcome: String(out.outcome).slice(0, 2000), rationale: String(out.rationale).slice(0, 6000), consequences: JSON.stringify(out.consequences ?? []), security_resolutions: JSON.stringify(res) });
+        this.setStatus(d, 'decided', { outcome: String(out.outcome).slice(0, 2000), rationale: String(out.rationale).slice(0, 6000), consequences: JSON.stringify(out.consequences ?? []), security_resolutions: JSON.stringify(withObjections(sec, res)) });
         const decided = this.store.decision(d.id)!;
         this.store.checkpoint({ projectId: d.project_id, kind: 'decision', summary: `${d.key} decided: ${decided.outcome}`, data: { adr: out.adr_markdown } });
         this.ctx.events.audit(`agent:${task.agent_id}`, 'decision.decided', { projectId: d.project_id, target: d.key, detail: { outcome: decided.outcome } });
@@ -187,8 +187,17 @@ export function unresolvedAfter(sec: string[], res: Array<{ objection?: string; 
     }
     if (cited.length < 20) continue;
     const c = cited.toLowerCase();
-    const i = sec.findIndex((o, k) => !done.has(k) && (c.includes(o.toLowerCase().slice(0, 30)) || o.toLowerCase().includes(c.slice(0, 30))));
+    const i = sec.findIndex((o, k) => !done.has(k) && o.trim().length >= 20 && (c.includes(o.toLowerCase().slice(0, 30)) || o.toLowerCase().includes(c.slice(0, 30))));
     if (i >= 0) done.add(i);
   }
   return sec.filter((_, i) => !done.has(i));
+}
+
+/** The recorded resolutions, each ID citation expanded with the objection text it resolved (for the ADR and audit). */
+export function withObjections(sec: string[], res: Array<{ objection?: string; resolution?: string }>): Array<Record<string, string>> {
+  return res.map((r) => {
+    const id = /^\[?S(\d+)\b/.exec((r.objection ?? '').trim());
+    const text = id ? sec[Number(id[1]) - 1] : undefined;
+    return { objection: r.objection ?? '', resolution: r.resolution ?? '', ...(text ? { objection_id: `S${id![1]}`, objection_text: text } : {}) };
+  });
 }

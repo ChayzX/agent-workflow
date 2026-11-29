@@ -85,7 +85,7 @@ Projects
   start --goal GOAL.md --repo <owner/name|path|new> [--name N] [--mode github|local]
   status [project]                                 Verified requirement coverage, work, agents, blockers
   pause|resume|stop [project]
-  unblock ITEM|D-n [project] --note TEXT          Return a blocked work item to ready, or reopen a blocked decision (audited)
+  unblock ITEM|DECISION [project] --note TEXT     Return a blocked work item to ready, or reopen a blocked decision (audited)
   cancel ITEM [project] --note TEXT                Descope a work item (operator decision, audited)
   tasks [project]   messages [project]   decisions [project]
   logs [--project P] [--follow] [--limit N]
@@ -222,7 +222,7 @@ async function main(): Promise<number> {
         return 0;
       }
       case 'unblock': {
-        if (!c1 || !flags.note) throw new Error('usage: orchestrator unblock ITEM [project] --note "why it is not an external blocker / guidance"');
+        if (!c1 || !flags.note) throw new Error('usage: orchestrator unblock ITEM|DECISION [project] --note "why it is not an external blocker / guidance"');
         const id = resolveProject(store, c2);
         issueCommand(ctx, 'unblock_item', id, { key: c1, note: String(flags.note) }, 'cli');
         out(`unblock of ${c1} queued for ${id}${daemonPid(cfg) ? '' : ' (applies when the supervisor starts)'}`);

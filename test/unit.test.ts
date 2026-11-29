@@ -408,4 +408,7 @@ test('debate: security resolutions match by cited objection ID, not only by quot
   assert.deepEqual(unresolvedAfter(sec, [{ objection: 'see S2', resolution: 'fine' }]), sec, 'the ID must lead the citation');
   assert.deepEqual(unresolvedAfter(sec, [{ objection: 'Keep', resolution: 'fine' }]), sec, 'short text citations do not match');
   assert.deepEqual(unresolvedAfter([sec[0], sec[0]], [{ objection: sec[0], resolution: 'once' }]), [sec[0]], 'one quoted resolution covers one objection');
+  assert.deepEqual(unresolvedAfter(['XSS'], [{ objection: 'This long citation mentions XSS somewhere', resolution: 'x' }]), ['XSS'], 'short objections need an ID');
+  const { withObjections } = await import('../src/engine/debate.js');
+  assert.deepEqual(withObjections(sec, [{ objection: 'S2: OAuth', resolution: 'r' }])[0], { objection: 'S2: OAuth', resolution: 'r', objection_id: 'S2', objection_text: sec[1] });
 });
