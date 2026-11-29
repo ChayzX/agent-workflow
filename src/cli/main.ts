@@ -556,7 +556,7 @@ async function egressProxy(flags: Flags): Promise<number> {
   mkdirSync(paths(cfg).logs, { recursive: true, mode: 0o700 });
   const proxy = new EgressProxy({ ...e, logFile: join(paths(cfg).logs, 'egress.jsonl'), cacheDir: e.cacheDir ?? join(cfg.home, 'egress-cache') });
   const { port } = await proxy.start();
-  out(`egress proxy listening on ${e.listen}:${port}; ${e.allowHosts.length} allowlisted host pattern(s), ${e.denyHosts.length} denied; clients: ${e.allowClients.join(', ') || 'any (restrict with egress.allowClients)'}`);
+  out(`egress proxy listening on ${e.listen}:${port}; ${e.allowHosts.includes('*') ? 'all public hosts allowed' : `${e.allowHosts.length} allowlisted host pattern(s)`}, ${e.denyHosts.length} denied host pattern(s), ${(e.denyAddresses ?? []).length} denied address(es); clients: ${e.allowClients.join(', ') || 'any (restrict with egress.allowClients)'}`);
   await new Promise<void>((resolve) => { process.once('SIGTERM', resolve); process.once('SIGINT', resolve); });
   await proxy.stop();
   return 0;

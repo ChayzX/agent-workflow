@@ -3,6 +3,7 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
+import { isIP } from 'node:net';
 import type { ProviderId, Complexity } from './types.js';
 
 export interface ProviderConfig {
@@ -70,6 +71,8 @@ export interface Config {
     listen: string; port: number;    // the allowlist proxy on the control plane (orchestrator egress-proxy)
     allowHosts: string[];            // exact host names, or ".suffix" for a domain and its subdomains
     denyHosts: string[];             // always refused (e.g. Pantry Bot), checked before the allowlist
+    denyAddresses: string[];         // IPs/CIDRs refused after DNS, whatever the name (e.g. the operator's Oracle host)
+    open: boolean;                   // operator decision: any host/IP/port incl. LAN; only denyHosts/denyAddresses refuse
     allowPorts: number[];
     allowClients: string[];          // source addresses allowed to use the proxy (127.0.0.1: the guests' tunnels); empty = any
     cacheDir: string | null;         // cache for plain-HTTP Debian package downloads (null = <home>/egress-cache)
@@ -155,7 +158,7 @@ export function defaultConfig(home = defaultHome()): Config {
         // Node.js release tarballs: `devvm image-build` installs Node 22 with `n` (Debian 13 ships Node 20, Claude Code needs 22)
         'nodejs.org',
       ],
-      denyHosts: [], allowPorts: [443, 80], allowClients: [], cacheDir: null, cacheMaxMb: 4096,
+      denyHosts: [], denyAddresses: [], open: false, allowPorts: [443, 80], allowClients: [], cacheDir: null, cacheMaxMb: 4096,
     },
     notify: {
       backend: 'none', timezone: 'America/Chicago', quietStart: '23:00', quietEnd: '07:00', callNotBefore: '07:15',
@@ -225,6 +228,17 @@ export function validateConfig(cfg: Config): void {
   }
   if (!Number.isInteger(cfg.vm.warmPool) || cfg.vm.warmPool < 0) errs.push('vm.warmPool must be an integer >= 0');
   pos(cfg.vm.maxLeases, 'vm.maxLeases');
+  // Host patterns: "*" (allow lists only), exact names, or ".suffix". Anything else would silently never match.
+  const hostPattern = /^\.?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/i;
+  for (const h of cfg.egress.allowHosts ?? []) if (h !== '*' && !hostPattern.test(h)) errs.push(`egress.allowHosts: not "*", a host name or ".suffix": ${h}`);
+  for (const h of cfg.egress.denyHosts ?? []) if (!hostPattern.test(h)) errs.push(`egress.denyHosts: not a host name or ".suffix": ${h}`);
+  if (cfg.egress.open !== undefined && typeof cfg.egress.open !== 'boolean') errs.push('egress.open must be true or false');
+  for (const d of cfg.egress.denyAddresses ?? []) {
+    const parts = String(d).split('/');
+    const [ip, bits] = parts;
+    const fam = isIP(ip ?? '');
+    if (parts.length > 2 || !fam || (bits !== undefined && !(/^\d+$/.test(bits) && Number(bits) <= (fam === 4 ? 32 : 128)))) errs.push(`egress.denyAddresses: not an IP or CIDR: ${d}`);
+  }
   const lt = cfg.vm.localTextTasks ?? [];
   if (!Array.isArray(lt) || lt.some((k) => !LOCAL_TEXT_KINDS.includes(k))) errs.push(`vm.localTextTasks may only list: ${LOCAL_TEXT_KINDS.join(', ')}`);
   const n = cfg.notify;

@@ -8,14 +8,48 @@
 // - HTTP: absolute-URI requests (Debian mirrors) are forwarded; package files (.deb) are cached on disk.
 // - Every decision is appended to a JSONL log.
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { connect, isIP, type Socket } from 'node:net';
+import { BlockList, connect, isIP, type Socket } from 'node:net';
 import { lookup } from 'node:dns/promises';
 import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
+import { networkInterfaces } from 'node:os';
 
 export interface EgressPolicy {
   allowHosts: string[]; denyHosts: string[]; allowPorts: number[]; allowClients: string[];
+  /** IPs or CIDRs refused after DNS whatever name led there (e.g. the operator's own servers). */
+  denyAddresses?: string[];
+  /**
+   * Open mode (operator decision): any host name or IP literal, any port, internal addresses included. Only denyHosts
+   * and denyAddresses still refuse.
+   */
+  open?: boolean;
+}
+
+/** A BlockList of denyAddresses entries ("1.2.3.4", "1.2.3.0/24", "2001:db8::1", "2001:db8::/32"); throws on a bad entry. */
+export function addressBlockList(entries: string[]): BlockList {
+  const b = new BlockList();
+  for (const raw of entries) {
+    const parts = raw.trim().split('/');
+    if (parts.length > 2) throw new Error(`egress.denyAddresses: not an IP or CIDR: ${raw}`);
+    const [ip, bits] = parts;
+    const family = isIP(ip ?? '') === 6 ? 'ipv6' : isIP(ip ?? '') === 4 ? 'ipv4' : null;
+    if (!family) throw new Error(`egress.denyAddresses: not an IP or CIDR: ${raw}`);
+    if (bits === undefined) b.addAddress(ip!, family);
+    else {
+      const n = Number(bits);
+      if (!Number.isInteger(n) || n < 0 || n > (family === 'ipv4' ? 32 : 128)) throw new Error(`egress.denyAddresses: bad prefix: ${raw}`);
+      b.addSubnet(ip!, n, family);
+    }
+  }
+  return b;
+}
+
+/** Whether an address is in the deny list (IPv4-mapped IPv6 is checked as IPv4 too). */
+export function addressDenied(list: BlockList, addr: string): boolean {
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(addr);
+  if (mapped) return list.check(mapped[1]!, 'ipv4');
+  return list.check(addr, isIP(addr) === 6 ? 'ipv6' : 'ipv4');
 }
 export interface EgressOptions extends EgressPolicy {
   listen: string; port: number; logFile: string | null; cacheDir: string | null; cacheMaxMb: number;
@@ -38,11 +72,21 @@ function matches(host: string, pattern: string): boolean {
 /** Name-level decision (before DNS). */
 export function hostDecision(policy: EgressPolicy, rawHost: string, port: number): { ok: true } | { ok: false; reason: string } {
   const host = normalizeHost(rawHost);
-  if (isIP(host) || isIP(host.replace(/^\[|\]$/g, ''))) return { ok: false, reason: 'IP literals are not allowed; use an allowlisted host name' };
+  // Every mode: a port outside 1-65535 would make net.connect throw inside the CONNECT handler.
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return { ok: false, reason: 'invalid port' };
+  const literal = isIP(host) || isIP(host.replace(/^\[|\]$/g, ''));
+  if (policy.open) {
+    // Open mode: only the deny lists apply (an IP literal is checked against denyAddresses after "resolution").
+    if (!literal && !HOST_RE.test(host)) return { ok: false, reason: 'invalid host name' };
+    if (!literal && policy.denyHosts.some((d) => matches(host, d))) return { ok: false, reason: 'host is on the deny list' };
+    return { ok: true };
+  }
+  if (literal) return { ok: false, reason: 'IP literals are not allowed; use an allowlisted host name' };
   if (!HOST_RE.test(host)) return { ok: false, reason: 'invalid host name' };
   if (!policy.allowPorts.includes(port)) return { ok: false, reason: `port ${port} is not allowed` };
   if (policy.denyHosts.some((d) => matches(host, d))) return { ok: false, reason: 'host is on the deny list' };
-  if (!policy.allowHosts.some((a) => matches(host, a))) return { ok: false, reason: 'host is not on the allowlist' };
+  // "*" allows any public host name; IP literals, ports, the deny lists and the internal-address check still apply.
+  if (!policy.allowHosts.some((a) => a === '*' || matches(host, a))) return { ok: false, reason: 'host is not on the allowlist' };
   return { ok: true };
 }
 
@@ -62,13 +106,41 @@ export function isInternalAddress(addr: string): boolean {
   }
   const s = addr.toLowerCase();
   if (s === '::' || s === '::1') return true;
-  return /^(fc|fd|fe8|fe9|fea|feb|ff)/.test(s) || s.startsWith('64:ff9b:') || s.startsWith('2001:db8') || s.startsWith('::ffff:');
+  // ULA, link/site-local (fe80::/10, fec0::/10), multicast, NAT64, documentation, IPv4-mapped, IPv4-compatible (::/96,
+  // and the rest of ::/8) and 6to4 (2002::/16 embeds a v4 address).
+  return /^(fc|fd|fe[89ab]|fe[cdef]|ff)/.test(s) || s.startsWith('64:ff9b:') || s.startsWith('2001:db8') || s.startsWith('::ffff:')
+    || /^::[0-9a-f.]/.test(s) || /^0{0,4}:/.test(s) || s.startsWith('2002:');
+}
+
+/** Refused even in open mode: loopback and IPv6 transition forms that carry an IPv4 address (deny lists cannot see
+ * the embedded v4): every NAT64 placement under 64:ff9b::/32, 6to4, Teredo (2001::/32). A BlockList parses every textual form, so non-canonical literals (0:0:0:0:0:0:0:1) match too. */
+const OPEN_REFUSED = (() => {
+  const b = new BlockList();
+  b.addSubnet('127.0.0.0', 8, 'ipv4'); b.addSubnet('0.0.0.0', 8, 'ipv4'); // also matches their ::ffff: forms
+  for (const [net, bits] of [['::', 128], ['::1', 128], ['::', 96], ['::ffff:0:0:0', 96], ['64:ff9b::', 32], ['2002::', 16], ['2001::', 32]] as const) b.addSubnet(net, bits, 'ipv6');
+  return b;
+})();
+export function openModeRefused(addr: string): boolean {
+  const s = addr.replace(/^\[|\]$/g, '');
+  const fam = isIP(s);
+  if (!fam) return true; // not an address at all: refuse
+  return OPEN_REFUSED.check(s, fam === 6 ? 'ipv6' : 'ipv4');
 }
 
 export class EgressProxy {
   private server: Server | null = null;
   readonly stats = { allowed: 0, denied: 0, cacheHits: 0 };
-  constructor(private opts: EgressOptions) {}
+  private denied: BlockList;
+  constructor(private opts: EgressOptions) {
+    this.denied = addressBlockList(opts.denyAddresses ?? []);
+    // Every subnet this host is on counts as internal, including global IPv6 /64s that isInternalAddress cannot know.
+    // Open mode allows internal addresses by decision, so the LAN is not added there.
+    if (!opts.open) for (const list of Object.values(networkInterfaces())) for (const i of list ?? []) {
+      if (i.internal) continue; // loopback: already internal (and test servers run there)
+      const [ip, bits] = i.cidr?.split('/') ?? [];
+      if (ip && bits) this.denied.addSubnet(ip, Number(bits), i.family === 'IPv6' ? 'ipv6' : 'ipv4');
+    }
+  }
 
   private log(entry: Record<string, unknown>): void {
     if (!this.opts.logFile) return;
@@ -84,11 +156,17 @@ export class EgressProxy {
   /** Resolve and pick a public address; refuse if any resolved address is internal. */
   private async target(host: string): Promise<{ ok: true; addr: string } | { ok: false; reason: string }> {
     let addrs: string[];
-    try { addrs = this.opts.resolve ? await this.opts.resolve(host) : (await lookup(host, { all: true, verbatim: true })).map((x) => x.address); }
+    const bare = host.replace(/^\[|\]$/g, '');
+    try { addrs = isIP(bare) ? [bare] : this.opts.resolve ? await this.opts.resolve(host) : (await lookup(host, { all: true, verbatim: true })).map((x) => x.address); }
     catch { return { ok: false, reason: 'name does not resolve' }; }
     if (!addrs.length) return { ok: false, reason: 'name does not resolve' };
-    const internal = addrs.filter((a) => isInternalAddress(a) && !(this.opts.allowLoopbackForTests && (a === '127.0.0.1' || a === '::1')));
+    // Open mode still refuses loopback (local relays could reach a denied host) and v6 forms that embed a v4 address
+    // (NAT64, 6to4, IPv4-compatible, SIIT), whose v4 the deny list cannot see.
+    const internal = this.opts.open ? addrs.filter((a) => openModeRefused(a)) : addrs.filter((a) => isInternalAddress(a) && !(this.opts.allowLoopbackForTests && (a === '127.0.0.1' || a === '::1')));
     if (internal.length) return { ok: false, reason: `resolves to an internal address (${internal[0]})` };
+    // Any denied address refuses the name: a resolver could otherwise rotate to it on a retry.
+    const blocked = addrs.find((a) => addressDenied(this.denied, a));
+    if (blocked) return { ok: false, reason: `resolves to a denied address (${blocked})` };
     return { ok: true, addr: addrs[0]! };
   }
 
@@ -105,8 +183,13 @@ export class EgressProxy {
   }
 
   start(): Promise<{ port: number }> {
-    const server = createServer((req, res) => { void this.onRequest(req, res); });
-    server.on('connect', (req: IncomingMessage, sock: Socket, head: Buffer) => { void this.onConnect(req, sock, head); });
+    // A handler error ends that one connection, never the proxy process.
+    const server = createServer((req, res) => {
+      this.onRequest(req, res).catch((e: Error) => { this.log({ decision: 'error', kind: 'http', error: e.message }); try { if (!res.headersSent) res.writeHead(502); res.end(); } catch { /* gone */ } });
+    });
+    server.on('connect', (req: IncomingMessage, sock: Socket, head: Buffer) => {
+      this.onConnect(req, sock, head).catch((e: Error) => { this.log({ decision: 'error', kind: 'connect', error: e.message }); sock.destroy(); });
+    });
     server.on('clientError', (_e, sock) => sock.destroy());
     this.server = server;
     return new Promise((resolve, reject) => {
@@ -150,7 +233,9 @@ export class EgressProxy {
     const port = Number(url.port || 80);
     const d = await this.decide(client, url.hostname, port);
     if (!d.ok) { this.deny('http', client, url.hostname, port, d.reason); res.writeHead(403, { 'Content-Type': 'text/plain' }).end(`egress refused: ${d.reason}\n`); return; }
-    const cacheable = req.method === 'GET' && !!this.opts.cacheDir && /\.(deb|udeb)$/.test(url.pathname);
+    // Only hosts allowlisted by name (never via "*") may fill the control plane's disk cache.
+    const cacheable = req.method === 'GET' && !!this.opts.cacheDir && /\.(deb|udeb)$/.test(url.pathname)
+      && this.opts.allowHosts.some((a) => a !== '*' && matches(normalizeHost(url.hostname), a));
     const key = cacheable ? join(this.opts.cacheDir!, createHash('sha256').update(url.href).digest('hex')) : null;
     if (key && existsSync(key)) {
       this.stats.cacheHits++; this.stats.allowed++;
@@ -171,8 +256,15 @@ export class EgressProxy {
         mkdirSync(this.opts.cacheDir!, { recursive: true, mode: 0o700 });
         const tmp = `${key}.${randomBytes(4).toString('hex')}.part`;
         const file = createWriteStream(tmp, { mode: 0o600 });
+        // A download larger than the whole cache is never kept (and cannot fill the disk while it streams).
+        let bytes = 0;
+        const cap = this.opts.cacheMaxMb * 1024 * 1024;
+        ur.on('data', (chunk: Buffer) => {
+          bytes += chunk.length;
+          if (bytes > cap && !file.destroyed) { ur.unpipe(file); file.destroy(); try { unlinkSync(tmp); } catch { /* gone */ } }
+        });
         ur.pipe(file);
-        ur.on('end', () => file.end(() => { try { renameSync(tmp, key); this.evict(); } catch { /* ignore */ } }));
+        ur.on('end', () => { if (!file.destroyed) file.end(() => { try { renameSync(tmp, key); this.evict(); } catch { /* ignore */ } }); });
         ur.on('error', () => { file.destroy(); try { unlinkSync(tmp); } catch { /* gone */ } });
       }
       ur.pipe(res);

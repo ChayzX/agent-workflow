@@ -450,3 +450,58 @@ test('review#67 r2: a reachable but full host is one outage until a VM is provis
     assert.equal(n('vm.available'), 1, 'recovery is announced once a VM is actually provisioned');
   } finally { h.cleanup(); }
 });
+
+test('egress: "*" opens public hosts; deny lists and internal addresses still refuse (operator: full access except Oracle)', async () => {
+  const { hostDecision, addressBlockList, addressDenied, EgressProxy } = await import('../src/vm/egress-proxy.js');
+  const policy = { allowHosts: ['*'], denyHosts: ['.pantry.example.org'], allowPorts: [443, 80], allowClients: [] };
+  assert.deepEqual(hostDecision(policy, 'github.com', 443), { ok: true });
+  assert.equal(hostDecision(policy, 'api.pantry.example.org', 443).ok, false, 'name deny list still applies');
+  assert.equal(hostDecision(policy, '203.0.113.9', 443).ok, false, 'IP literals still refused');
+  assert.equal(hostDecision(policy, 'github.com', 22).ok, false, 'ports still restricted');
+  const list = addressBlockList(['198.51.100.7', '203.0.113.0/24', '2001:db8:abcd::/48']);
+  assert.ok(addressDenied(list, '198.51.100.7') && addressDenied(list, '203.0.113.200') && addressDenied(list, '::ffff:203.0.113.5'));
+  assert.ok(addressDenied(list, '2001:db8:abcd:1::2'));
+  assert.ok(!addressDenied(list, '198.51.100.8') && !addressDenied(list, '2001:db8:abce::1'));
+  assert.throws(() => addressBlockList(['not-an-ip']), /not an IP or CIDR/);
+  assert.throws(() => addressBlockList(['10.0.0.0/33']), /bad prefix/);
+  const dns: Record<string, string[]> = { 'oracle-alias.example.net': ['93.184.216.34', '198.51.100.7'], 'ok.example.net': ['93.184.216.34'], 'lan.example.net': ['192.168.1.5'] };
+  const proxy = new EgressProxy({ ...policy, denyAddresses: ['198.51.100.7'], listen: '127.0.0.1', port: 0, logFile: null, cacheDir: null, cacheMaxMb: 1, resolve: async (h) => dns[h] ?? [] }) as any;
+  assert.match((await proxy.decide('127.0.0.1', 'oracle-alias.example.net', 443)).reason, /denied address/, 'any denied address refuses the name');
+  assert.equal((await proxy.decide('127.0.0.1', 'ok.example.net', 443)).ok, true);
+  assert.match((await proxy.decide('127.0.0.1', 'lan.example.net', 443)).reason, /internal address/, 'LAN still refused with "*"');
+  // A global (non-documentation) v6 deny entry goes through decide(); edge v6 ranges are internal.
+  const p6 = new EgressProxy({ ...policy, denyAddresses: ['2a01:4f8:1:2::/64'], listen: '127.0.0.1', port: 0, logFile: null, cacheDir: null, cacheMaxMb: 1, resolve: async () => ['2a01:4f8:1:2::9'] }) as any;
+  assert.match((await p6.decide('127.0.0.1', 'v6.example.net', 443)).reason, /denied address/);
+  for (const a of ['::a00:1', '::ffff:7f00:1', '64:ff9b::a00:1', 'fec0::1', '2002:a00:1::1', '::1']) assert.ok(isInternalAddress(a), a);
+  assert.ok(!isInternalAddress('2606:4700::1'), 'ordinary global v6 is public');
+  assert.throws(() => addressBlockList(['1.2.3.4/24/junk']), /not an IP or CIDR/);
+  const { defaultConfig, validateConfig } = await import('../src/core/config.js');
+  const c = defaultConfig('/tmp/x');
+  c.egress.denyAddresses = ['1.2.3.4/24/x']; assert.throws(() => validateConfig(c), /denyAddresses/);
+  c.egress.denyAddresses = []; c.egress.denyHosts = ['*.pantry.example']; assert.throws(() => validateConfig(c), /denyHosts/);
+  c.egress.denyHosts = ['.pantry.example', 'oracle.example.com']; c.egress.allowHosts = ['*']; assert.doesNotThrow(() => validateConfig(c));
+});
+
+test('egress open mode (operator decision): everything except the deny lists, including LAN, IP literals and any port', async () => {
+  const { hostDecision, EgressProxy } = await import('../src/vm/egress-proxy.js');
+  const open = { allowHosts: [], denyHosts: ['.oracle-vm.example'], allowPorts: [443], allowClients: [], open: true, denyAddresses: ['198.51.100.7', '100.78.0.0/16'] };
+  assert.equal(hostDecision(open, 'github.com', 22).ok, true, 'any port');
+  for (const bad of [0, 65536, 99999, -1, 1.5]) assert.equal(hostDecision(open, 'github.com', bad).ok, false, `port ${bad}`);
+  assert.equal(hostDecision(open, '192.168.1.10', 8080).ok, true, 'IP literals and LAN');
+  assert.equal(hostDecision(open, 'vm.oracle-vm.example', 22).ok, false, 'denied names still refused');
+  const dns: Record<string, string[]> = { 'alias.example.net': ['198.51.100.7'], 'lan.example.net': ['192.168.1.5'] };
+  const proxy = new EgressProxy({ ...open, listen: '127.0.0.1', port: 0, logFile: null, cacheDir: null, cacheMaxMb: 1, resolve: async (h) => dns[h] ?? [] }) as any;
+  assert.match((await proxy.decide('127.0.0.1', 'alias.example.net', 22)).reason, /denied address/, 'Oracle VM unreachable by alias');
+  assert.match((await proxy.decide('127.0.0.1', '198.51.100.7', 22)).reason, /denied address/, 'Oracle VM unreachable by IP literal');
+  assert.match((await proxy.decide('127.0.0.1', '100.78.181.15', 22)).reason, /denied address/, 'Oracle VM unreachable over the tailnet');
+  assert.equal((await proxy.decide('127.0.0.1', 'lan.example.net', 445)).ok, true, 'LAN reachable in open mode');
+  assert.equal((await proxy.decide('127.0.0.1', '[2001:4860:4860::8888]', 443)).ok, true, 'bracketed v6 literal');
+  // Embedded-v4 v6 forms and loopback are refused even in open mode (the deny list cannot see the embedded v4).
+  const { openModeRefused } = await import('../src/vm/egress-proxy.js');
+  for (const x of ['64:ff9b::c633:6407', '64:ff9b:1::c633:6407', '2002:c633:6407::', '::c633:6407', '::ffff:0:c633:6407', '::198.51.100.7', '127.0.0.1', '::1', '::ffff:127.0.0.1',
+    '0:0:0:0:0:0:0:1', '0000::0001', '0064:ff9b:0000:0000:0000:0000:c633:6407', '::ffff:7f00:1', '64:ff9b:2::c633:6407', '2001:0:4136:e378::1'])
+    assert.ok(openModeRefused(x), x);
+  for (const x of ['93.184.216.34', '192.168.1.5', '2606:4700::1', '::ffff:198.51.100.8']) assert.ok(!openModeRefused(x), x);
+  assert.match((await proxy.decide('127.0.0.1', '127.0.0.1', 8080)).reason, /internal address/, 'loopback refused in open mode');
+  assert.match((await proxy.decide('127.0.0.1', '[64:ff9b::c633:6407]', 22)).reason, /internal address/, 'NAT64 form of the Oracle VM refused');
+});
