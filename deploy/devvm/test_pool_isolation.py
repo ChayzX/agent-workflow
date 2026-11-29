@@ -138,12 +138,17 @@ class ControllerTunnel(unittest.TestCase):
         def run(argv, **kwargs):
             seen["argv"] = argv
             return subprocess.CompletedProcess(argv, 0)
-        with mock.patch.object(devvm, "provision", lambda *a, **k: LEASE), \
+        def provision(*args, **kwargs):
+            seen["size"] = args[1:4]
+            return LEASE
+        with mock.patch.object(devvm, "provision", provision), \
                 mock.patch.object(devvm, "request", lambda *a, **k: {"image": "x"}), \
                 mock.patch.object(devvm, "destroy", lambda *a, **k: None), \
                 mock.patch.object(devvm.subprocess, "run", run):
             devvm.image_build()
         self.assertIn("PROXY=http://127.0.0.1:3128", seen["argv"][-1])
+        # A builder disk larger than the smallest lease would make every smaller lease fail to clone the image.
+        self.assertEqual(seen["size"], (4, 8192, 8))
 
 
 if __name__ == "__main__":

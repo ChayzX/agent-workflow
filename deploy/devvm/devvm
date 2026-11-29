@@ -29,6 +29,7 @@ EX_UNAVAILABLE = 75
 # lease's SSH ControlMaster to the controller's egress proxy ("proxy" in config.json, on the controller's loopback).
 GUEST_PROXY_PORT = 3128
 GUEST_PROXY = f"http://127.0.0.1:{GUEST_PROXY_PORT}"
+BUILDER_DISK_GIB = 8
 GUEST_IP = re.compile(r"(?:10|172\.(?:1[6-9]|2\d|3[01])|192\.168)(?:\.\d{1,3}){2,3}")
 
 
@@ -391,7 +392,9 @@ def image_build():
         script = HOME / "provision-guest.sh"
     value = uuid.uuid4().hex
     try:
-        lease = provision(value, 4, 8192, 32, 120, purpose="image")
+        # The captured disk becomes every lease's base and VirtualBox can only grow a clone, never shrink it,
+        # so the builder uses the smallest lease disk (host.py RANGES minimum, 8 GiB). The image needs ~3 GiB.
+        lease = provision(value, 4, 8192, BUILDER_DISK_GIB, 120, purpose="image")
         with script.open("rb") as body:
             done = subprocess.run(guest_ssh(lease, quiet=True) + ["dev@localhost", f"sudo PROXY={shlex.quote(proxy)} bash -s"],
                                   stdin=body, check=False).returncode
