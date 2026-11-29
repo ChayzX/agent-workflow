@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -19,6 +20,11 @@ loader.exec_module(devvm)
 NET = dict(adapter="VirtualBox Host-Only Ethernet Adapter #9", alias="AIDevVM-Pool", rule="AIDevVM-Pool-Isolation",
            host_ip="10.231.0.1", prefix=24, guest_base="10.231.0.10")
 LEASE = {"id": "a" * 32, "port": 22403, "guest_ip": "10.231.0.13", "host_key": "ssh-ed25519 " + "A" * 68}
+
+
+def shutil_usage(free):
+    """A stand-in for shutil.disk_usage so budget checks do not depend on the test machine's disk."""
+    return types.SimpleNamespace(total=free, used=0, free=free)
 
 
 def pairs_ok(argv):
@@ -69,6 +75,7 @@ class GuestAddressing(unittest.TestCase):
             with mock.patch.object(host, "pool_network", lambda cfg: NET), \
                     mock.patch.object(host, "free_memory_mib", lambda: 1 << 20), \
                     mock.patch.object(host, "total_memory_mib", lambda: 1 << 20), \
+                    mock.patch.object(host.shutil, "disk_usage", lambda path: shutil_usage(1 << 50)), \
                     mock.patch.object(worker, "image", lambda: "captured-32gib.vdi"), \
                     mock.patch.object(worker, "vbox", vbox), \
                     mock.patch.object(worker, "terraform", lambda *a: None), \

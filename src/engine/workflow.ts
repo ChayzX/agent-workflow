@@ -19,7 +19,7 @@ import { assertGatesRunnable, GateBackendUnavailableError } from './gate-backend
 import { ACTIONABLE, MessageBus } from './messages.js';
 import { buildAndVerifyRelease } from './release.js';
 import { defaultRoleFor } from './roles.js';
-import { Store, type FindingRow } from './store.js';
+import { Store, type DecisionRow, type FindingRow } from './store.js';
 import { Team } from './team.js';
 
 const ACTIVE_WI: WorkItemStatus[] = ['implementing', 'gating', 'in_review', 'remediation', 'merge_ready', 'merging'];
@@ -237,6 +237,15 @@ export class Workflow {
     if (!(d.rationale ?? '').startsWith('Security-critical objections lack documented resolution')) {
       return `${key} was blocked by ${(d.rationale ?? 'an unknown cause').slice(0, 200)}; only a decide-step block can be reopened`;
     }
+    // Completion and release must never proceed with a decision back under debate. A paused or stopped project is
+    // judged by the status it had before (a release job keeps running after a pause).
+    const cur = this.store.project(p.id) ?? p;
+    const was = ['paused', 'stopped'].includes(cur.status) ? this.ctx.db.meta(`prev_status:${p.id}`) ?? cur.status : cur.status;
+    if (['auditing', 'releasing', 'completed'].includes(was)) return `${key} cannot be reopened while the project is ${cur.status === was ? was : `${cur.status} (was ${was})`}`;
+    return this.ctx.db.tx(() => this.reopenDecisionTx(p, d, key, note, by));
+  }
+
+  private reopenDecisionTx(p: ProjectRow, d: DecisionRow, key: string, note: string, by: string): string {
     const proposal = `${d.proposal ?? ''}\nOperator guidance (${by}): ${note}`.slice(-6000);
     const changed = this.ctx.db.run("UPDATE decisions SET status='deciding', round=round+1, consequences='{}', proposal=?, updated_at=? WHERE id=? AND status='blocked'",
       proposal, this.ctx.clock.now(), d.id);
@@ -256,7 +265,7 @@ export class Workflow {
     }
     this.ctx.events.audit(by, 'decision.reopen', { projectId: p.id, target: key, detail: { note, released } });
     this.ctx.events.emit('decision.reopened', `${key} reopened by ${by} (${released} dependent item(s) back to backlog): ${note}`, { projectId: p.id });
-    if (p.status === 'blocked') this.store.setProjectStatus(p.id, 'active', `${key} reopened by ${by}`);
+    if (this.store.project(p.id)?.status === 'blocked') this.store.setProjectStatus(p.id, 'active', `${key} reopened by ${by}`);
     return 'ok';
   }
 
