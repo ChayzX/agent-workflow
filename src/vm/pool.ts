@@ -4,8 +4,9 @@
 // itself. The GitHub token never enters a VM.
 //
 // Leases:
-//  - work:    one per work item, kept from implementation through remediation (so `--resume` / `exec resume` keep
-//             working), destroyed when the item is merged, cancelled or blocked.
+//  - work:    one per work item while an agent works on it; released (idle) while the item waits on gates, review or
+//             the merge, so gate VMs get memory on a memory-bound host. A remediation boots a fresh one (next
+//             generation) and rebuilds the agent's context from checkpoints. Destroyed when merged, cancelled, blocked.
 //  - review:  one per project for read-only tasks (reviews, audits, planning, debates, answers). Implementers never
 //             run in it, so an implementing agent cannot change the reviewer's CLI config, hooks or binaries.
 //  - warm:    pre-provisioned spares (vm.warmPool) adopted by the next work item; kept only while some project has
@@ -438,6 +439,10 @@ export class VmPool {
     if (l.purpose === 'work') {
       const w = l.work_item_id ? this.ctx.db.get<{ status: string }>('SELECT status FROM work_items WHERE id=?', l.work_item_id) : undefined;
       if (!w || ['merged', 'done', 'cancelled', 'blocked'].includes(w.status)) return `work item ${w?.status ?? 'gone'}`;
+      // While the item waits on gates, review or the merge, nothing runs in its VM. Holding it starved the gate VMs of
+      // memory (they need RAM while every gating item kept its own VM), so it is released; a remediation boots a fresh
+      // one and rebuilds the agent's context from checkpoints. reconcile() only calls this for idle leases.
+      if (['gating', 'in_review', 'merge_ready', 'merging'].includes(w.status)) return `work item ${w.status}: VM released while it waits`;
     }
     if (l.project_id) {
       // A paused project keeps its VMs (resumable sessions, partial edits); finished or stopped ones do not.
