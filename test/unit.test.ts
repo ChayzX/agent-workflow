@@ -412,3 +412,26 @@ test('debate: security resolutions match by cited objection ID, not only by quot
   const { withObjections } = await import('../src/engine/debate.js');
   assert.deepEqual(withObjections(sec, [{ objection: 'S2: OAuth', resolution: 'r' }])[0], { objection: 'S2: OAuth', resolution: 'r', objection_id: 'S2', objection_text: sec[1] });
 });
+
+test('local text tasks (#89): claude mode none disables every tool; only opted-in read-only kinds with a token run locally', async () => {
+  const { runsLocalWithoutTools } = await import('../src/engine/supervisor.js');
+  const cfg = defaultConfig('/tmp/x');
+  const a = new ClaudeAdapter({ ...cfg.providers.claude!, command: 'claude' }, new ManualClock(), {});
+  assert.equal(a.capabilities().toolless, true);
+  const args = a.buildArgs({ prompt: 'x', cwd: '/tmp', mode: 'none', timeoutMs: 1000, env: {} } as any, 'sid');
+  const t = args.indexOf('--tools');
+  assert.ok(t > 0 && args[t + 1] === '', '--tools "" disables built-in tools');
+  assert.ok(args.includes('--strict-mcp-config') && !args.includes('--mcp-config'), 'no MCP servers');
+  assert.ok(args.includes('--disable-slash-commands'));
+  assert.ok(!args.includes('--allowedTools'), 'nothing is allowed back in');
+  // Opt-in, read-only, tool-less adapter and a usable token: all four are required.
+  assert.equal(runsLocalWithoutTools(cfg, { kind: 'debate_evaluate', read_only: 1 } as any, true, true), false, 'off by default');
+  cfg.vm.localTextTasks = ['debate_evaluate'];
+  assert.equal(runsLocalWithoutTools(cfg, { kind: 'debate_evaluate', read_only: 1 } as any, true, true), true);
+  assert.equal(runsLocalWithoutTools(cfg, { kind: 'debate_evaluate', read_only: 0 } as any, true, true), false, 'never a writing task');
+  assert.equal(runsLocalWithoutTools(cfg, { kind: 'debate_evaluate', read_only: 1 } as any, false, true), false, 'adapter not verified tool-less (codex)');
+  assert.equal(runsLocalWithoutTools(cfg, { kind: 'debate_evaluate', read_only: 1 } as any, true, false), false, 'missing or loose token');
+  assert.equal(runsLocalWithoutTools(cfg, { kind: 'implement', read_only: 1 } as any, true, true), false, 'unlisted kind');
+  cfg.vm.localTextTasks = ['implement'];
+  assert.throws(() => validateConfig(cfg), /vm.localTextTasks may only list/);
+});
