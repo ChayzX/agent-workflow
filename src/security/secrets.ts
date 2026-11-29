@@ -11,10 +11,12 @@ const RULES: Array<[string, RegExp]> = [
   ['aws-access-key', /\b(AKIA|ASIA)[0-9A-Z]{16}\b/],
   ['slack-token', /\bxox[baprs]-[0-9A-Za-z-]{20,}/],
   ['private-key', /-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----/],
+  // npm auth in an .npmrc (or any file): _authToken, _auth or _password with a value. A plain .npmrc is allowed.
+  ['npm-auth', /(?:^|[\s:])_(?:authToken|auth|password)\s*=\s*\S+/],
   ['generic-assigned-secret', /(?:password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|id[_-]?token)["']?\s*[:=]\s*["'][A-Za-z0-9+/_.\-]{16,}["']/i],
 ];
 
-const FORBIDDEN_FILES = [/(^|\/)\.env$/, /(^|\/)\.env\.(?!example$|template$|sample$)[^/]+$/, /\.pem$/, /(^|\/)id_(rsa|ed25519|ecdsa)$/, /\.p12$/, /\.pfx$/, /(^|\/)auth\.json$/, /(^|\/)\.npmrc$/, /(^|\/)credentials(\.json)?$/];
+const FORBIDDEN_FILES = [/(^|\/)\.env$/, /(^|\/)\.env\.(?!example$|template$|sample$)[^/]+$/, /\.pem$/, /(^|\/)id_(rsa|ed25519|ecdsa)$/, /\.p12$/, /\.pfx$/, /(^|\/)auth\.json$/, /(^|\/)credentials(\.json)?$/];
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.venv', '__pycache__', 'dist', 'build', '.next', 'target']);
 const ALLOW_MARKER = /orchestrator:allow-secret|EXAMPLE|example|placeholder|dummy|fake|xxxxxxxx|<redacted>/i;
 

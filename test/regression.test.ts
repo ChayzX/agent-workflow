@@ -759,3 +759,15 @@ test('PR #63 review B2: the reconcile revert path forces a re-sync (updated_at b
     assert.ok(h.ctx.db.get("SELECT 1 FROM audit_log WHERE action='workitem.external_change_reverted' AND target=?", w3.key));
   } finally { await h.sup.workflow.drainJobs(); h.cleanup(); }
 });
+
+test('live finding (Modmallow): a plain .npmrc is not a secret; npm auth lines in it still are', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'npmrc-'));
+  try {
+    writeFileSync(join(dir, '.npmrc'), 'engine-strict=true\nsave-exact=true\nfund=false\n');
+    assert.deepEqual(scanTree(dir), [], 'settings-only .npmrc ships to gate VMs');
+    for (const line of ['//registry.npmjs.org/:_authToken=npm_abcdefghijklmnop', '_auth=dXNlcjpwYXNz', '//registry.corp.internal/:_password=c2VjcmV0']) {
+      assert.equal(scanText('.npmrc', `fund=false\n${line}\n`).some((h) => h.rule === 'npm-auth'), true, line);
+    }
+    assert.equal(scanText('.npmrc', '_authToken=\n').length, 0, 'an empty value is not a credential');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
