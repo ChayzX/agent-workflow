@@ -3,6 +3,86 @@
 This file is the durable hand-off for the session building this platform. Update it at each
 milestone boundary.
 
+## HAND-OFF (2026-11-28 22:35 CST): control-plane move COMPLETE; Modmallow running
+- Runtime main 4b8e776 deployed (dist backed up): #80 (probe auth_required) and #82 (dashboard shows only applicable
+  project controls; APPROVE at 7c6e220) are live. orchestrator and orchestrator-egress are active; claude and codex
+  are both available. Full suite on a fresh clone of GitHub main at 4b8e776 (Node 22.23.5): 118 tests, 114 pass,
+  0 fail, 4 environment skips.
+- Modmallow prj_32f08944ae0e44debc3b: plan succeeded (claude, in a VM) with 54 requirements and 87 work items; issues
+  are created in ChayzX/modmallow. Now DEBATING: debate proposals succeeded on claude and codex in VMs. The product is
+  NOT finished; kickoff only.
+- #69 CLOSED with evidence. HawkScan (not run) and wake acceptance (waived) are carried to #83, unticked.
+  #81: Authentik SSO idea.
+- Morning check: the first devvm-image.timer run (Sun 04:17 + up to 30 min) competes with Modmallow's leases for the
+  host budget and may be refused; check `systemctl --user status devvm-image.service` as the runtime account. The
+  previous image is kept either way.
+- Watch next: `orchestrator status` and the dashboard; fix orchestrator defects only through reviewed PRs, with
+  independent review at the exact head before every merge.
+
+## HAND-OFF (2026-11-28 22:25 CST): steps 4 and 6 DONE; step 5 running
+- Step 4: `orchestrator setup --service` (after backups in the runtime account's backups folder) installed
+  orchestrator.service and orchestrator-egress.service, replacing the transient egress unit (proxy on 127.0.0.1:3128).
+  notify.backend=agentring. Doctor exits 0, after: #79 (APPROVE at b00770d after a REQUEST_CHANGES round, merged
+  4608225; bubblewrap not needed when both backends are devvm; a missing host login still fails, because capacity
+  probes and auth recovery use it), `/mnt/nvme` chowned root:root (was owned by the operator account; devvm trust check), and the operator's
+  host logins (`codex login --device-auth`, `claude auth login`; `claude setup-token` alone stores no login).
+  Exactly one notify-test message and one --call (60 s billed, 1/10 min); the operator confirmed both.
+  Dashboard: `tailscale serve --bg --https=8443 7420`, tailnet only, no Funnel. Port 443 on the host's tailnet address
+  is taken by k3s Traefik, so 8443. A real login returns 200 behind it, so no allowedOrigins change.
+- #80 (codex probe "auth_required" was treated as a usage limit, so codex showed exhausted): REQUEST_CHANGES, then
+  APPROVE at dfcf871, merged 6c1e302. NOT DEPLOYED yet: deploy (fast-forward, build, restart orchestrator) once the
+  running plan task finishes.
+- Step 5: security.allowedRepos=["ChayzX/modmallow"], requireChecks true, billing flags false, routing verified
+  (claude haiku/sonnet/opus by tier, cross-provider review on). Goal SHA-256 verified. Project prj_32f08944ae0e44debc3b
+  started 22:13 (github mode); plan task running on claude in a VM.
+- Step 6: release v0.1.2 published at tag fee706e with the existing ZIP (SHA-256 41c533ab...4324, downloaded copy
+  verified). The notes state that hardware verification covers main 4608225, including #70-#79, which are not in the ZIP.
+- Operator admin SSH path to the gaming PC is configured and verified (details in the runtime account's private
+  hand-off file, not here).
+- Issue #81 filed: optional Authentik forward-auth for the dashboard (operator idea, not started).
+- Remaining: close #69 after the first real VM task completes (HawkScan not run and wake waived; do not tick them);
+  1d20faf (Pantry Bot CDN IPv6 addresses in closed PR #77): RESOLVED, the operator accepts it; no purge.
+
+## HAND-OFF (2026-11-28 22:05 CST): step 3 COMPLETE; step 4 next
+- 3b DONE. Attempt 4 passed, but its capture had a 32 GiB virtual size (builder disk), and VirtualBox cannot shrink
+  a clone, so every smaller lease failed ("Shrinking is not yet supported"). PR #76: round 1 REQUEST_CHANGES (the
+  builder still cloned current.json, stacking captures; client-side size ignored host ranges), round 2 APPROVE at
+  399d8b8, merged 84d5aa3. host.py now sizes builders from its ranges minimum (8 GiB), clones the installed image for
+  them, and refuses leases smaller than the base image up front (disk_plan). The operator moved current.json aside
+  (backup current.json.bak-20261129-32gib) and deployed host.py at 84d5aa3 (SHA-256 checked) and restarted the worker.
+  Attempt 5 (8 GiB builder) PASS: image debian13-dev-20261128-214724.vdi is current. Leases at 8/12/32 GiB all
+  provision with matching root sizes; Node v22.23.5, Claude Code 2.1.332, codex-cli 0.172.0. devvm-image.timer
+  installed and enabled for the runtime account (next run Sun 04:17 + up to 30 min).
+- 3c DONE. Evidence PR #77 closed unmerged: its audit found Pantry Bot IPv6 addresses (CDN anycast, no host names).
+  Commit 1d20faf stays reachable on GitHub by SHA; a full purge needs GitHub Support (offered to the operator).
+  Replacement PR #78: APPROVE at 84b262f, merged 7708711 (docs/evidence/hardware-0.1.2/). Issue #69: 4 boxes ticked,
+  evidence comment posted. orch_egress persisted by root unit orch-egress-firewall.service, which runs the reviewed
+  script from /usr/local/sbin. The stock nftables.service stays DISABLED: /etc/nftables.conf flushes the ruleset
+  (Docker/k3s).
+- Operator request: do the Windows steps directly over SSH. An admin SSH path for the operator account was set up
+  (details in the runtime account's private hand-off file, not here).
+- Next: step 4 (orchestrator setup --service replacing the transient orch-egress-acceptance unit, doctor, notify-test
+  = one message + one call, dashboard), step 5 Modmallow, step 6 release.
+
+## HAND-OFF (2026-11-28 21:10 CST): step 3b fix merged; image build attempt 4 running
+- Attempt 1 (20:32): apt-get update SIGKILLed (exit 137) at "Reading package lists". Not reproduced: two
+  same-size (4 CPU / 8 GB) diagnostic guests ran the exact `sudo PROXY=... bash -s` invocation cleanly (7.9 GB free,
+  no swap, session cgroup memory.max=max, systemd-oomd inactive, no OOM/kill in dmesg or journal). Attempt 3 passed
+  apt with live dmesg capture: 0 OOM lines. Root cause UNVERIFIED (intermittent); no evidence survives from attempt 1.
+- Attempt 2: "Guest did not finish cloud-init before the SSH deadline" (same symptom as the earlier gate-smoke
+  timeouts). Not reproduced: cloud-init 25.1.4 status rc 0, no errors on diagnostic guests; every lease reuses slot
+  10.231.0.10:22400 and an immediate reuse after destroy booted fine. Host load light per the operator. UNVERIFIED.
+  Note: `devvm ssh` blocks on the per-lease lock held by provision(), so a watcher cannot observe boot through it.
+- Attempt 3: `n 22` failed "failed to download version index (https://nodejs.org/dist/index.tab)": nodejs.org was
+  not on the default egress allowlist (Debian 13 has Node 20; Claude Code needs >= 22). PR #75 adds the exact host;
+  independent APPROVE at 43f2166, suite 116/112 pass/0 fail/4 skips, merged 75c3317. Runtime checkout fast-forwarded,
+  rebuilt (dist backed up in ~/backups), transient egress unit restarted (listening 127.0.0.1:3128).
+  Follow-ups (low): deepMerge replaces arrays, so a config overriding egress.allowHosts must add nodejs.org; the host
+  is allowed for all pool VMs, not only builders.
+- Builder teardown after attempt 3 logged WinError 32 (VM file in use); `devvm list` was empty afterwards. Check
+  the Windows lease folders for leftovers if the reaper reports pending cleanup.
+- Evidence: ~orchestrator/evidence/image-build-raw.txt (+ .bak-* per attempt), builder-dmesg/mem.txt, watch-builder.sh.
+
 ## HAND-OFF (2026-11-28 20:32 CST): step 3a PASS; image build running
 - PR #73 merged as 0cf5b91 after independent APPROVE at
   3ece26f8254a7ee8e5983f95f8f26d58b81e615b. Explicit SSH identities now authenticate
