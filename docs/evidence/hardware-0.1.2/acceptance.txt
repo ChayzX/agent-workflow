@@ -1,0 +1,14 @@
+{'ready': True, 'vbox': '7.2.22r175245'}
+{'cpus': 1, 'disk_gib': 10, 'expires_at': 1795914127, 'guest_ip': '10.231.0.11', 'id': 'cde7b7b693e44e97b27af294dc953076', 'name': 'adev-cde7b7b693e44e97b27af294dc953076', 'phase': 'running', 'port': 22401, 'ram_mib': 1536, 'vm_state': 'running'}
+{'cpus': 2, 'disk_gib': 8, 'expires_at': 1795914136, 'guest_ip': '10.231.0.12', 'id': 'fff31c76686b4d3f850d554cb3056870', 'name': 'adev-fff31c76686b4d3f850d554cb3056870', 'phase': 'running', 'port': 22402, 'ram_mib': 2048, 'vm_state': 'running'}
+Debian 13 and requested vCPU, memory and disk verified for fff31c76686b4d3f850d554cb3056870
+Debian 13 and requested vCPU, memory and disk verified for cde7b7b693e44e97b27af294dc953076
+Files and SSH credentials were isolated across concurrent guests.
+Aggregate vCPU limit denied an overcommit request.
+{'destroyed': True, 'id': 'fff31c76686b4d3f850d554cb3056870'}
+{'destroyed': True, 'id': 'cde7b7b693e44e97b27af294dc953076'}
+{'destroyed': True, 'id': 'a9f9423894a249ed840ce1b53444c33f'}
+{'cpus': 1, 'disk_gib': 8, 'expires_at': 1795913215, 'guest_ip': '10.231.0.11', 'id': '2553b87597344d8a94544a9329590806', 'name': 'adev-2553b87597344d8a94544a9329590806', 'phase': 'running', 'port': 22401, 'ram_mib': 1024, 'vm_state': 'running'}
+Windows reaper removed the expired VM without a destroy request.
+{'destroyed': True, 'id': '2553b87597344d8a94544a9329590806'}
+exit=0
