@@ -17,6 +17,9 @@ export interface Notifier {
 }
 
 /** Channel used until agentring is configured: nothing is delivered, everything is recorded as not sent. */
+/** Host refusals that only mean "busy": they clear on their own when running VMs finish, so they are not escalated. */
+export const CAPACITY_WAIT = /Aggregate (cpus|ram_mib|disk_gib) limit|Host RAM reserve would be breached|No SSH port is available|Concurrent VM limit reached/i;
+
 export class NullNotifier implements Notifier {
   readonly name = 'none';
   async sendMessage(): Promise<{ ok: boolean; error?: string }> { return { ok: false, error: 'no notification channel configured (notify.backend)' }; }
@@ -123,7 +126,8 @@ export class Escalation {
       ['security.sandbox_unavailable', 'security.sandbox_ok', 'agent sandbox unavailable'], ['security.vm_backend_unavailable', 'security.vm_backend_ok', 'VM backend unusable'],
     ] as const) {
       const ev = db.get<{ id: number; type: string; message: string }>('SELECT id, type, message FROM events WHERE type IN (?, ?) ORDER BY id DESC LIMIT 1', down, up);
-      if (ev?.type === down) this.open('backend', down, `${what}: ${ev.message}`, { blocking: true, callEligible: false });
+      // A full host (memory, vCPU or slot budget) frees itself as VMs finish: wait, but never page the operator for it.
+      if (ev?.type === down && !CAPACITY_WAIT.test(ev.message)) this.open('backend', down, `${what}: ${ev.message}`, { blocking: true, callEligible: false });
     }
     // Resolve what is no longer waiting.
     for (const w of db.all<WaitRow>('SELECT * FROM waits WHERE resolved_at IS NULL')) {
