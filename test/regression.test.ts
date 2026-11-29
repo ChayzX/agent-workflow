@@ -520,6 +520,9 @@ test('live finding (Modmallow): an operator can reopen a decide-step-blocked dec
     assert.ok(h.ctx.db.get("SELECT 1 FROM audit_log WHERE action='decision.reopen'"), 'audited');
     assert.equal(wf.unblock(proj, 'ADR-099', 'again', 'operator'), 'ADR-099 is deciding, not blocked');
     assert.equal(wf.unblock(proj, 'D-404', 'x', 'operator'), 'no work item or decision D-404');
+    // Never reopened while the project is completing: release must not proceed with a decision back under debate.
+    h.ctx.db.run("UPDATE decisions SET status='blocked', rationale='Security-critical objections lack documented resolution: y' WHERE id='dec_reopen'");
+    assert.match(wf.unblock({ ...proj, status: 'auditing' }, 'ADR-099', 'x', 'operator'), /cannot be reopened while the project is auditing/);
   } finally { h.cleanup(); }
 });
 

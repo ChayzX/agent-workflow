@@ -19,7 +19,7 @@ import { assertGatesRunnable, GateBackendUnavailableError } from './gate-backend
 import { ACTIONABLE, MessageBus } from './messages.js';
 import { buildAndVerifyRelease } from './release.js';
 import { defaultRoleFor } from './roles.js';
-import { Store, type FindingRow } from './store.js';
+import { Store, type DecisionRow, type FindingRow } from './store.js';
 import { Team } from './team.js';
 
 const ACTIVE_WI: WorkItemStatus[] = ['implementing', 'gating', 'in_review', 'remediation', 'merge_ready', 'merging'];
@@ -237,6 +237,12 @@ export class Workflow {
     if (!(d.rationale ?? '').startsWith('Security-critical objections lack documented resolution')) {
       return `${key} was blocked by ${(d.rationale ?? 'an unknown cause').slice(0, 200)}; only a decide-step block can be reopened`;
     }
+    // Completion and release must never proceed with a decision back under debate.
+    if (['auditing', 'releasing', 'completed'].includes(p.status)) return `${key} cannot be reopened while the project is ${p.status}`;
+    return this.ctx.db.tx(() => this.reopenDecisionTx(p, d, key, note, by));
+  }
+
+  private reopenDecisionTx(p: ProjectRow, d: DecisionRow, key: string, note: string, by: string): string {
     const proposal = `${d.proposal ?? ''}\nOperator guidance (${by}): ${note}`.slice(-6000);
     const changed = this.ctx.db.run("UPDATE decisions SET status='deciding', round=round+1, consequences='{}', proposal=?, updated_at=? WHERE id=? AND status='blocked'",
       proposal, this.ctx.clock.now(), d.id);
