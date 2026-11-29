@@ -436,8 +436,7 @@ async function doctor(flags: Flags): Promise<number> {
   try { execFileSync('tar', ['--version'], { stdio: 'ignore' }); ok('tar available'); } catch { fail('tar not installed'); }
   const optedOut = cfg.security.sandbox === 'none' && cfg.security.agentSandbox === 'none';
   // With both backends on devvm, nothing an agent or gate runs is confined here, so a missing local sandbox is no failure.
-  const vmAgents = (cfg.security.agentBackend ?? 'local') === 'devvm';
-  const allInVms = vmAgents && (cfg.security.gateBackend ?? 'local') === 'devvm';
+  const allInVms = (cfg.security.agentBackend ?? 'local') === 'devvm' && (cfg.security.gateBackend ?? 'local') === 'devvm';
   if (findBwrap()) ok('bubblewrap sandbox works here (with /proc, /tmp and all namespaces, as agents and gates use it)');
   else if (allInVms) ok('bubblewrap not needed here: agents and gates both run in throwaway VMs (agentBackend and gateBackend "devvm")');
   else (optedOut ? warn : fail)(sandboxAdvice(cfg));
@@ -460,8 +459,8 @@ async function doctor(flags: Flags): Promise<number> {
     const d = await a.detect();
     if (!d.installed) { fail(`${id}: CLI not installed (${d.error ?? ''})`); continue; }
     const au = await a.checkAuth();
-    // devvm agents authenticate with the credential copies checked under "agent VMs" below, not this host's login.
-    if (!au.ok) (vmAgents ? warn : fail)(`${id} ${d.version}: not authenticated on this host — ${au.detail}${vmAgents ? ' (agents use the VM credential copies checked below)' : ''}`);
+    // Fails under devvm too: capacity probes and auth recovery use this host's own login.
+    if (!au.ok) fail(`${id} ${d.version}: not authenticated — ${au.detail}`);
     else if (au.apiKeyBilling && !cfg.providers[id]!.allowApiKeyBilling) fail(`${id}: API-key authentication detected; API billing is not authorized`);
     else ok(`${id} ${d.version}: ${au.detail}`);
   }
