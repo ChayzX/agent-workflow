@@ -72,7 +72,8 @@ export class ClaudeAdapter implements ProviderAdapter {
     }
     args.push('--disallowedTools', ...ALWAYS_DENY);
     args.push('--permission-prompts', 'none');
-    if (this.cfg.extraArgs?.length) args.push(...this.cfg.extraArgs);
+    // Never in mode 'none': extra flags (--tools, --mcp-config, --settings, ...) could bring tools back.
+    if (req.mode !== 'none' && this.cfg.extraArgs?.length) args.push(...this.cfg.extraArgs);
     return args;
   }
 

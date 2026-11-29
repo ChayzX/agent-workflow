@@ -1,8 +1,8 @@
 // The supervisor: a persistent, deterministic control loop. It owns leases, dispatch,
 // provider capacity, recovery and shutdown. Autonomy is event-driven: a tick does only
 // database work and launches bounded agent invocations; it never "asks a model to continue".
-import { closeSync, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, unlinkSync, writeSync, readdirSync } from 'node:fs';
-import { hostname, tmpdir } from 'node:os';
+import { closeSync, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, unlinkSync, writeSync, readdirSync } from 'node:fs';
+import { hostname } from 'node:os';
 import type { Config } from '../core/config.js';
 import { join } from 'node:path';
 import { json } from '../core/db.js';
@@ -21,7 +21,7 @@ import { gateBackendSelfCheck } from './gate-backend.js';
 import { Escalation, FakeNotifier, NullNotifier, type Notifier } from '../notify/escalation.js';
 import { AgentRingNotifier } from '../notify/agentring.js';
 import { checkDevVmExecutable } from '../vm/devvm.js';
-import { credentialFiles, VmCredentialError, VmPool, VmSecretError, VmWaitError, VM_EXIT_LOST, type LeaseRow } from '../vm/pool.js';
+import { credentialFiles, readSecret, VmCredentialError, VmPool, VmSecretError, VmWaitError, VM_EXIT_LOST, type LeaseRow } from '../vm/pool.js';
 
 const RUNNABLE_PROJECT = ['planning', 'debating', 'active', 'auditing', 'releasing'];
 /** Lock contents held by live Supervisor instances in this process (a same-pid lock not in here is stale). */
@@ -109,6 +109,7 @@ export class Supervisor {
       gitFixes.push(...(await this.workflow.ws(p).recover().catch(() => [])));
     }
     this.ctx.db.setMeta('supervisor_instance', this.instanceId);
+    rmSync(join(this.ctx.paths.home, 'text-runs'), { recursive: true, force: true }); // leftovers of tool-less runs
     this.ctx.events.emit('supervisor.recovered', `recovery: requeued ${requeued} task(s), reaped ${killed} orphan process(es), ${gitFixes.length} git repair(s)`, { data: { gitFixes } });
     return { requeued, killed, gitFixes };
   }
@@ -453,9 +454,9 @@ export class Supervisor {
     let vm: { lease: LeaseRow; dir: string; head: string } | null = null;
     let claimed: string | null = null;
     // An opted-in read-only text task runs here with no tools at all instead of taking a VM (vm.localTextTasks).
-    const cred = credentialFiles(ctx)[route.provider as 'claude' | 'codex'];
-    const local = this.vmPool.enabled && runsLocalWithoutTools(ctx.cfg, task, !!adapter.capabilities().toolless,
-      !!cred && existsSync(cred) && (statSync(cred).mode & 0o077) === 0);
+    // The token is read once here; any problem with it (missing, not a regular file, loose mode) keeps the VM path.
+    const token = (() => { try { return route.provider === 'claude' ? readSecret(credentialFiles(ctx).claude, 'Claude token').trim() || null : null; } catch { return null; } })();
+    const local = this.vmPool.enabled && runsLocalWithoutTools(ctx.cfg, task, !!adapter.capabilities().toolless, !!token);
     if (this.vmPool.enabled && !local) {
       const keepAlive = setInterval(() => { if (!ctx.queue.heartbeat(task.id, this.instanceId, ctx.cfg.supervisor.leaseMs, null)) ac.abort(); }, ctx.cfg.supervisor.heartbeatMs);
       try {
@@ -488,7 +489,7 @@ export class Supervisor {
       this.taskLeases.set(task.id, vm.lease.id);
     }
     try {
-      await this.runInWorkspace(task, route, ac, adapter, project, agent, wasRecovering, cwd, extra, vm, local);
+      await this.runInWorkspace(task, route, ac, adapter, project, agent, wasRecovering, cwd, extra, vm, local ? token : null);
     } finally {
       this.taskLeases.delete(task.id);
       if (claimed) this.vmPool.release(claimed);
@@ -496,10 +497,11 @@ export class Supervisor {
   }
 
   private async runInWorkspace(task: TaskRow, route: Extract<RouteDecision, { provider: string }>, ac: AbortController, adapter: NonNullable<ReturnType<Ctx['adapters']['get']>>,
-    project: ProjectRow, agent: ReturnType<Workflow['store']['agent']>, wasRecovering: boolean, cwd: string, extra: Record<string, string>, vm: { lease: LeaseRow; dir: string; head: string } | null, local = false): Promise<void> {
+    project: ProjectRow, agent: ReturnType<Workflow['store']['agent']>, wasRecovering: boolean, cwd: string, extra: Record<string, string>, vm: { lease: LeaseRow; dir: string; head: string } | null, localToken: string | null = null): Promise<void> {
     const ctx = this.ctx;
     // A session can be resumed only where it ran: in the same VM (its session files live there).
     const sameVm = !vm || json<{ vmLease?: string }>(task.input, {}).vmLease === vm.lease.id;
+    const local = localToken !== null;
     const canResume = !local && sameVm && route.resume && adapter.capabilities().resume && !!task.session_id && task.session_provider === route.provider;
     const reconstructed = !canResume && (!!task.session_id || task.attempts > 1 || task.error_class === 'interrupted');
     if (!canResume && task.session_id && task.session_provider !== route.provider) {
@@ -516,18 +518,23 @@ export class Supervisor {
     const hb = setInterval(() => {
       if (!ctx.queue.heartbeat(task.id, this.instanceId, ctx.cfg.supervisor.leaseMs, pid)) ac.abort(); // lost lease → stop work
     }, ctx.cfg.supervisor.heartbeatMs);
-    // Local tool-less run: empty cwd, HOME and CLI config dir (nothing to read, nothing kept), provider token only.
-    const tl = local ? mkdtempSync(join(tmpdir(), 'orch-text-')) : null;
-    if (tl) for (const d of ['home', 'cfg', 'cwd']) mkdirSync(join(tl, d));
+    let tl: string | null = null;
     let result: ExecResult;
     try {
+      // Local tool-less run: empty cwd, HOME and CLI config dir under ORCH_HOME (never a shared /tmp, whose CLAUDE.md
+      // would be read), nothing kept afterwards, provider token only.
+      if (local) {
+        mkdirSync(join(ctx.paths.home, 'text-runs'), { recursive: true, mode: 0o700 });
+        tl = mkdtempSync(join(ctx.paths.home, 'text-runs', 'run-'));
+        for (const d of ['home', 'cfg', 'cwd']) mkdirSync(join(tl, d));
+      }
       result = await adapter.execute({
-        prompt: built.prompt, cwd: tl ? join(tl, 'cwd') : cwd, mode: tl ? 'none' : task.read_only ? 'read-only' : 'workspace-write', model: route.model, effort: route.effort,
+        prompt: tl ? `${built.prompt}\n\n${LOCAL_TEXT_NOTE}` : built.prompt, cwd: tl ? join(tl, 'cwd') : cwd, mode: tl ? 'none' : task.read_only ? 'read-only' : 'workspace-write', model: route.model, effort: route.effort,
         outputSchema: schemaFor(task.kind), resumeSessionId: canResume ? task.session_id : null,
         timeoutMs: (ctx.cfg.providers[route.provider]?.timeoutSec ?? 2700) * 1000, signal: ac.signal,
         env: tl
           ? { ...agentEnv(ctx.cfg, route.provider, { ORCH_TASK_ID: task.id }), HOME: join(tl, 'home'), CLAUDE_CONFIG_DIR: join(tl, 'cfg'),
-            CLAUDE_CODE_OAUTH_TOKEN: readFileSync(credentialFiles(ctx).claude, 'utf8').trim() }
+            CLAUDE_CODE_OAUTH_TOKEN: localToken! }
           : agentEnv(ctx.cfg, route.provider, { ORCH_TASK_ID: task.id }),
         transcriptPath: join(ctx.paths.transcripts, task.project_id, `${task.id}-${sessionRow}.jsonl`),
         onSpawn: (p) => { pid = p; ctx.queue.heartbeat(task.id, this.instanceId, ctx.cfg.supervisor.leaseMs, p); },
@@ -537,6 +544,7 @@ export class Supervisor {
             if (sid) {
               ctx.queue.setSession(task.id, this.instanceId, sid, route.provider); ctx.db.run('UPDATE sessions SET provider_session_id=? WHERE id=?', sid, sessionRow);
               if (vm) ctx.queue.updateInput(task.id, { vmLease: vm.lease.id });
+              else if (tl) ctx.queue.updateInput(task.id, { vmLease: null }); // this session exists in no VM
             }
           }
           if (e.kind === 'rate_limit') ctx.events.emit('provider.rate_limit_event', `${route.provider} rate-limit event`, { projectId: task.project_id, taskId: task.id, level: 'debug', data: e.data });
@@ -713,6 +721,9 @@ export function listOrphanCandidates(): number[] {
  * in vm.localTextTasks, only read-only tasks, only adapters verified to run tool-less, and only with a usable token.
  * Anything else (including a missing or loose-permission token) keeps the VM path: fail closed.
  */
+/** Appended to prompts of tool-less local runs, so the model does not claim evidence it could not gather. */
+export const LOCAL_TEXT_NOTE = 'This run has no tools and no repository access: base your answer only on the text above. Where evidence would need the repository, say that it is unverified instead of guessing.';
+
 export function runsLocalWithoutTools(cfg: Config, task: Pick<TaskRow, 'kind' | 'read_only'>, toolless: boolean, tokenOk: boolean): boolean {
   return (cfg.vm.localTextTasks ?? []).includes(task.kind) && !!task.read_only && toolless && tokenOk;
 }

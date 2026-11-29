@@ -424,6 +424,9 @@ test('local text tasks (#89): claude mode none disables every tool; only opted-i
   assert.ok(args.includes('--strict-mcp-config') && !args.includes('--mcp-config'), 'no MCP servers');
   assert.ok(args.includes('--disable-slash-commands'));
   assert.ok(!args.includes('--allowedTools'), 'nothing is allowed back in');
+  const withExtra = new ClaudeAdapter({ ...cfg.providers.claude!, command: 'claude', extraArgs: ['--tools', 'Bash'] }, new ManualClock(), {});
+  assert.ok(!withExtra.buildArgs({ prompt: 'x', cwd: '/tmp', mode: 'none', timeoutMs: 1000, env: {} } as any, 'sid').includes('Bash'), 'extraArgs never apply to mode none');
+  assert.ok(withExtra.buildArgs({ prompt: 'x', cwd: '/tmp', mode: 'read-only', timeoutMs: 1000, env: {} } as any, 'sid').includes('--tools'), 'other modes keep extraArgs');
   // Opt-in, read-only, tool-less adapter and a usable token: all four are required.
   assert.equal(runsLocalWithoutTools(cfg, { kind: 'debate_evaluate', read_only: 1 } as any, true, true), false, 'off by default');
   cfg.vm.localTextTasks = ['debate_evaluate'];
@@ -432,6 +435,8 @@ test('local text tasks (#89): claude mode none disables every tool; only opted-i
   assert.equal(runsLocalWithoutTools(cfg, { kind: 'debate_evaluate', read_only: 1 } as any, false, true), false, 'adapter not verified tool-less (codex)');
   assert.equal(runsLocalWithoutTools(cfg, { kind: 'debate_evaluate', read_only: 1 } as any, true, false), false, 'missing or loose token');
   assert.equal(runsLocalWithoutTools(cfg, { kind: 'implement', read_only: 1 } as any, true, true), false, 'unlisted kind');
-  cfg.vm.localTextTasks = ['implement'];
-  assert.throws(() => validateConfig(cfg), /vm.localTextTasks may only list/);
+  for (const bad of ['implement', 'answer']) {
+    cfg.vm.localTextTasks = [bad];
+    assert.throws(() => validateConfig(cfg), /vm.localTextTasks may only list/, bad);
+  }
 });

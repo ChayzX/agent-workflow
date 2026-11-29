@@ -103,7 +103,8 @@ const baseProvider = (command: string): ProviderConfig => ({
 });
 
 /** Task kinds that need no workspace or tools, and so may run on the control plane (vm.localTextTasks). */
-export const LOCAL_TEXT_KINDS = ['plan', 'debate_propose', 'debate_evaluate', 'debate_rebut', 'debate_final', 'debate_decide', 'answer'];
+// `answer` is excluded: its prompt asks the agent to inspect the repository, which a tool-less run cannot do.
+export const LOCAL_TEXT_KINDS = ['plan', 'debate_propose', 'debate_evaluate', 'debate_rebut', 'debate_final', 'debate_decide'];
 
 export function defaultConfig(home = defaultHome()): Config {
   return {

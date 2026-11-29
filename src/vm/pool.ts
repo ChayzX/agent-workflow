@@ -52,7 +52,7 @@ export function credentialFiles(ctx: Ctx): { claude: string; codex: string } {
 }
 
 /** A secret source must be a regular file readable only by the service user. */
-function readSecret(path: string, what: string): string {
+export function readSecret(path: string, what: string): string {
   if (!existsSync(path)) throw new VmCredentialError(`${what} is missing: create ${path} (mode 600); see docs/operations.md "Agent VMs"`);
   const st = statSync(path);
   if (!st.isFile()) throw new VmCredentialError(`${path} is not a regular file`);
