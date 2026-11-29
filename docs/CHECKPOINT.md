@@ -3,6 +3,22 @@
 This file is the durable hand-off for the session building this platform. Update it at each
 milestone boundary.
 
+## HAND-OFF (2026-11-29 01:50 CST): Modmallow unstuck; HawkScan clean
+- HawkScan of the dashboard (main 4b8e776, throwaway instance on loopback 7421, authenticated, all /api routes): 0/0/0.
+  Recorded on #83; only wake acceptance is left there.
+- Overnight, Modmallow decisions D-001, D-004 and D-006 blocked after three decide attempts, which blocked 78 of 87
+  work items. Cause: resolutions were matched to objections by a 30-character text prefix (owners paraphrase), and the
+  record was cut at 12,000 characters before the latest objections. #84 (3 review rounds plus an automated security
+  finding; APPROVE at 341d7b5, merged 92314c3): objections carry IDs S1..Sn, each resolution resolves one objection by
+  its leading ID (or a 20+ character quote), and `orchestrator unblock <decision>` reopens a decide-step block and
+  releases only that decision's dependents. Deployed; the three decisions are reopened (round 4) and blocked items are 0.
+  #85: follow-ups.
+- Agent VMs set to vm.agent.ramMib=4096 (config backed up). 8 GiB leases were refused by the host's 4 GiB free-RAM
+  reserve, with about 10.4 GiB free on the 32 GiB PC.
+- Provider failover works: codex carried the project while claude was exhausted (22:40-01:30).
+- CodeRabbit skips every PR because the repo default branch is still the old feature branch; switching it to main
+  waits for the operator's OK.
+
 ## HAND-OFF (2026-11-28 22:35 CST): control-plane move COMPLETE; Modmallow running
 - Runtime main 4b8e776 deployed (dist backed up): #80 (probe auth_required) and #82 (dashboard shows only applicable
   project controls; APPROVE at 7c6e220) are live. orchestrator and orchestrator-egress are active; claude and codex
