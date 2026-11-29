@@ -69,7 +69,7 @@ export async function buildAndVerifyRelease(ctx: Ctx, store: Store, project: Pro
     // 2. Exclusions and secret scan (credentials must never ship).
     const forbidden = collectDir(src, '').map((e) => e.name.slice(1)).filter(isForbiddenFile);
     if (forbidden.length) problems.push(`credential-bearing files are tracked in the repository: ${forbidden.join(', ')}`);
-    const hits = scanTree(src);
+    const hits = scanTree(src, { exhaustive: true, includeDeps: true }); // exactly what ships: binary, long-line and vendored files too
     if (hits.length) problems.push(`secret scan: ${hits.slice(0, 10).map((h) => `${h.path}:${h.line} ${h.rule}`).join('; ')}`);
 
     // 3. Release documentation and evidence.
@@ -129,7 +129,7 @@ export async function buildAndVerifyRelease(ctx: Ctx, store: Store, project: Pro
       return sha256(content) !== f.sha256;
     });
     if (badSums.length) problems.push(`checksum mismatch after extraction: ${badSums.map((f) => f.path).join(', ')}`);
-    const reHits = scanTree(root);
+    const reHits = scanTree(root, { exhaustive: true, includeDeps: true });
     if (reHits.length) problems.push(`secret scan of extracted package failed (${reHits.length} hits)`);
     const home = join(work, 'home');
     mkdirSync(home);
