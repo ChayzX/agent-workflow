@@ -9,7 +9,7 @@ import type { Clock } from '../core/clock.js';
 import type { Config } from '../core/config.js';
 import type { EventLog } from '../core/events.js';
 import type { ProviderId, ProviderStatus } from '../core/types.js';
-import type { ExecFailure, ProviderAdapter, RateLimitObservation } from '../providers/types.js';
+import type { CapacityProbe, ExecFailure, ProviderAdapter, RateLimitObservation } from '../providers/types.js';
 
 export interface ProviderStateRow {
   provider: string;
@@ -150,10 +150,10 @@ export class CapacityManager {
         return;
       }
       case 'auth':
-        this.set(provider, { ...base, status: 'auth_required', next_probe_at: this.clock.now() + this.cfg.recovery.authCheckMinutes * 60_000, details: JSON.stringify({ ...json(s.details, {}), auth: f.message.slice(0, 300) }) }, 'authentication required');
+        this.set(provider, { ...base, status: 'auth_required', reset_at: null, reset_source: null, limit_kind: null, next_probe_at: this.clock.now() + this.cfg.recovery.authCheckMinutes * 60_000, details: JSON.stringify({ ...json(s.details, {}), auth: f.message.slice(0, 300) }) }, 'authentication required');
         return;
       case 'billing_policy':
-        this.set(provider, { ...base, status: 'disabled', details: JSON.stringify({ ...json(s.details, {}), disabledReason: f.message.slice(0, 300) }) }, 'unauthorized billing mode');
+        this.set(provider, { ...base, status: 'disabled', reset_at: null, reset_source: null, limit_kind: null, details: JSON.stringify({ ...json(s.details, {}), disabledReason: f.message.slice(0, 300) }) }, 'unauthorized billing mode');
         return;
       case 'tool_missing':
         this.set(provider, { ...base, status: 'unavailable', next_probe_at: this.clock.now() + 10 * 60_000 }, 'CLI unavailable');
@@ -207,6 +207,8 @@ export class CapacityManager {
             this.db.run('UPDATE provider_state SET details=? WHERE provider=?', JSON.stringify({ ...json(s.details, {}), probeSoon: false }), id);
             continue;
           }
+          // After the early-probe guard on purpose: an early "no login" answer waits for the estimated reset like any other.
+          if (p?.available === false && probeNotLimit(p)) { this.recordFailure(id, probeNotLimit(p)!); continue; }
           if (p?.available === false) {
             const resetAt = p.resetAt && p.resetAt > now ? p.resetAt : null;
             const kind = p.windows.find((w) => w.status === 'rejected')?.window ?? s.limit_kind ?? 'unknown';
@@ -226,7 +228,8 @@ export class CapacityManager {
           const fresh = this.get(id);
           this.db.run('UPDATE provider_state SET details=?, windows=? WHERE provider=?', JSON.stringify({ ...json(fresh.details, {}), lastProbeAt: now }),
             p?.windows.length ? JSON.stringify(mergeWindows(json(fresh.windows, {}), p.windows)) : fresh.windows, id);
-          if (p?.available === false && fresh.status === 'available') {
+          if (p?.available === false && fresh.status === 'available' && probeNotLimit(p)) this.recordFailure(id, probeNotLimit(p)!);
+          else if (p?.available === false && fresh.status === 'available') {
             const resetAt = p.resetAt && p.resetAt > now ? p.resetAt : null;
             this.markExhausted(id, { cls: 'usage_limit', message: `capacity probe: ${p.detail ?? 'limit reached'}`, resetAt, resetSource: resetAt ? 'provider' : 'none', limitKind: p.windows.find((w) => w.status === 'rejected')?.window ?? 'unknown' });
           }
@@ -253,6 +256,13 @@ export class CapacityManager {
   reset(provider: ProviderId, reason = 'operator reset'): void {
     this.set(provider, { status: 'available', reset_at: null, next_probe_at: null, backoff_level: 0, consecutive_failures: 0, limit_kind: null, reset_source: null }, reason);
   }
+}
+
+/** A probe that refuses for a reason other than quota (no login, unauthorized billing) is not a usage limit. */
+function probeNotLimit(p: CapacityProbe): ExecFailure | null {
+  if (p.detail === 'auth_required') return { cls: 'auth', message: 'capacity probe: not logged in on this host' };
+  if (p.detail?.startsWith('billing_policy')) return { cls: 'billing_policy', message: p.detail };
+  return null;
 }
 
 function mergeWindows(prev: Record<string, RateLimitObservation>, obs: RateLimitObservation[]): Record<string, RateLimitObservation> {
