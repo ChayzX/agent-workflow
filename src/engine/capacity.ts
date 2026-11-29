@@ -150,10 +150,10 @@ export class CapacityManager {
         return;
       }
       case 'auth':
-        this.set(provider, { ...base, status: 'auth_required', next_probe_at: this.clock.now() + this.cfg.recovery.authCheckMinutes * 60_000, details: JSON.stringify({ ...json(s.details, {}), auth: f.message.slice(0, 300) }) }, 'authentication required');
+        this.set(provider, { ...base, status: 'auth_required', reset_at: null, reset_source: null, limit_kind: null, next_probe_at: this.clock.now() + this.cfg.recovery.authCheckMinutes * 60_000, details: JSON.stringify({ ...json(s.details, {}), auth: f.message.slice(0, 300) }) }, 'authentication required');
         return;
       case 'billing_policy':
-        this.set(provider, { ...base, status: 'disabled', details: JSON.stringify({ ...json(s.details, {}), disabledReason: f.message.slice(0, 300) }) }, 'unauthorized billing mode');
+        this.set(provider, { ...base, status: 'disabled', reset_at: null, reset_source: null, limit_kind: null, details: JSON.stringify({ ...json(s.details, {}), disabledReason: f.message.slice(0, 300) }) }, 'unauthorized billing mode');
         return;
       case 'tool_missing':
         this.set(provider, { ...base, status: 'unavailable', next_probe_at: this.clock.now() + 10 * 60_000 }, 'CLI unavailable');
@@ -207,6 +207,7 @@ export class CapacityManager {
             this.db.run('UPDATE provider_state SET details=? WHERE provider=?', JSON.stringify({ ...json(s.details, {}), probeSoon: false }), id);
             continue;
           }
+          // After the early-probe guard on purpose: an early "no login" answer waits for the estimated reset like any other.
           if (p?.available === false && probeNotLimit(p)) { this.recordFailure(id, probeNotLimit(p)!); continue; }
           if (p?.available === false) {
             const resetAt = p.resetAt && p.resetAt > now ? p.resetAt : null;
