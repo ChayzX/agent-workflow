@@ -17,8 +17,11 @@ const RULES: Array<[string, RegExp]> = [
   // npm credentials. _authToken counts in any file; the bare _auth/_password forms only in .npmrc files (see NPMRC),
   // since code uses those names too. A ${VAR} interpolation is a reference, not a secret.
   ['npm-token', /\bnpm_[A-Za-z0-9]{36}\b/],
-  ['npm-auth-token', /(?:^|[\s:])_authToken\s*=\s*(?!["']?\$\{[A-Za-z_]\w*\}(?:["'\s,;)]|$))\S+/],
-  ['npm-auth', /(?:^|[\s:])_(?:auth|password)\s*=\s*(?!["']?\$\{[A-Za-z_]\w*\}(?:["'\s,;)]|$))\S+/],
+  // In an .npmrc the value is the rest of the line: only a lone ${VAR} (optionally quoted) is a reference there.
+  ['npm-auth-token', /(?:^|[\s:])_authToken\s*=\s*(?!(["']?)\$\{[A-Za-z_]\w*\}\1\s*$)\S+/],
+  ['npm-auth', /(?:^|[\s:])_(?:auth|password)\s*=\s*(?!(["']?)\$\{[A-Za-z_]\w*\}\1\s*$)\S+/],
+  // In code (.js, .sh, ...) a ${VAR} followed by a delimiter is a reference inside a larger string.
+  ['npm-auth-token-code', /(?:^|[\s:])_authToken\s*=\s*(?!["']?\$\{[A-Za-z_]\w*\}(?:["'\s,;)]|$))\S+/],
   ['generic-assigned-secret', /(?:password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|id[_-]?token)["']?\s*[:=]\s*["'][A-Za-z0-9+/_.\-]{16,}["']/i],
 ];
 
@@ -44,7 +47,8 @@ export function scanText(path: string, text: string, opts: { longLines?: boolean
     }
     for (const piece of pieces) {
       for (const [rule, re] of RULES) {
-        if (rule === 'npm-auth' && !NPMRC.test(path)) continue;
+        if ((rule === 'npm-auth' || rule === 'npm-auth-token') && !NPMRC.test(path)) continue;
+        if (rule === 'npm-auth-token-code' && NPMRC.test(path)) continue;
         const m = re.exec(piece);
         if (!m) continue;
         // Export scans (longLines) honour an allow marker only right next to the match, not anywhere in a long line.

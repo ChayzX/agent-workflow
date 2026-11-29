@@ -772,6 +772,8 @@ test('live finding (Modmallow): a plain .npmrc is not a secret; npm auth lines i
     for (const ref of ['//registry.npmjs.org/:_authToken=${NPM_TOKEN}', '_auth="${NPM_AUTH}"']) assert.equal(scanText('.npmrc', ref + '\n').length, 0, `interpolation ${ref}`);
     assert.equal(scanText('ci/write-npmrc.js', "fs.writeFileSync('.npmrc', '//registry.npmjs.org/:_authToken=${NPM_TOKEN}', 'utf8');\n").length, 0, 'an inline interpolation in code is a reference');
     assert.ok(scanText('ci/write-npmrc.js', "x = '//registry.npmjs.org/:_authToken=${NPM_TOKEN}abc123realtail';\n").length > 0, 'a value after the interpolation still counts'); // orchestrator:allow-secret (test fixture)
+    assert.ok(scanText('.npmrc', '//registry.npmjs.org/:_authToken=${NPM_TOKEN}"realsecretvalue\n').length > 0, 'in .npmrc text after the interpolation is part of the value'); // orchestrator:allow-secret (test fixture)
+    assert.equal(scanText('.npmrc', '//registry.npmjs.org/:_authToken="${NPM_TOKEN}"\n').length, 0, 'a quoted lone interpolation in .npmrc is a reference');
     assert.equal(scanText('app/settings.py', '    _password = None\n').length, 0, 'the npm rule applies to .npmrc files only');
     assert.ok(scanText('ci/setup.sh', 'echo "//registry.npmjs.org/:_authToken=npm_realtokenvalue0123" > ~/.npmrc\n').length > 0, '_authToken counts in any file'); // orchestrator:allow-secret (test fixture)
     assert.ok(scanText('notes.txt', `token npm_${'a1B2'.repeat(9)}\n`).some((h) => h.rule === 'npm-token'), 'npm_ tokens anywhere');
