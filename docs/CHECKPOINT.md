@@ -3,6 +3,22 @@
 This file is the durable hand-off for the session building this platform. Update it at each
 milestone boundary.
 
+## HAND-OFF (2026-11-29 03:20 CST): liveness panel, VM-less debates, concurrency up; deployed 41d81fc
+- #91 (APPROVE at 956dc16, merged 2823da5): dashboard System panel with the supervisor heartbeat (every 10 s; "not
+  responding" after 60 s), background jobs (gates per work item, with elapsed time), running tasks, last activity, and
+  gates.step events. Verified live: heartbeat 1 s old, jobs gate W-001/W-002/W-007. Follow-ups are on #87.
+- #90 (2 security-review rounds plus 2 CodeRabbit findings; APPROVE at 4b91c63, merged 41d81fc): vm.localTextTasks runs
+  opted-in read-only text tasks on the control plane with Claude Code mode 'none' (--tools "", --strict-mcp-config,
+  --disable-slash-commands, no extraArgs), an empty ORCH_HOME/text-runs temp cwd, HOME and config dir, the setup-token
+  only, never resumed, and only on Claude Code 2.1.x from 2.1.332. Live check: a tool-use prompt executed nothing.
+  ENABLED for the five debate_* kinds only (config backed up). Plan and answer stay on VMs. The first local debate is
+  not yet observed: check that `task.started` for a debate has no VM lease.
+- Concurrency: providers.claude.maxConcurrent=2, providers.codex.maxConcurrent=2, supervisor.maxPerProject=4,
+  vm.maxLeases=6, vm.agent.ramMib=4096, vm.warmPool=0 (configs backed up). The gaming PC's RAM (about 8-10 GiB free)
+  is still the ceiling; the Modmallow foundation items W-001, W-002 and W-007 are in gate and remediation loops that
+  block the backlog.
+- Open: #85 (decide-failure reopen), #87 (pool backoff, lease pruning, task elapsed time, liveness tests), #83 (wake).
+
 ## HAND-OFF (2026-11-29 02:40 CST): CodeRabbit live; reopen hardened; deployed 54266a1
 - The repo default branch is now `main` (operator OK), so CodeRabbit reviews PRs into main. Review-only PR #86 (base
   review/base-402480e, head main) got a CodeRabbit full review of #75-#84: 3 findings, all fixed in #88 (CodeRabbit
