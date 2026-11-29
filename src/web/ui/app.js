@@ -241,7 +241,12 @@ async function renderProject(id) {
       el('dt', {}, 'Gates'), el('dd', {}, (p.settings.gates || []).map((g) => `${g.name}: ${g.command}`).join(' · ') || 'not yet planned'),
       el('dt', {}, 'Goal SHA-256'), el('dd', { class: 'mono' }, p.goal_sha256)),
     el('details', {}, el('summary', {}, 'Original goal (immutable)'), el('pre', {}, p.goal_text)),
-    el('div', { class: 'actions' }, ctl('pause', 'Pause'), ctl('resume', 'Resume'), ctl('stop', 'Stop', true)),
+    // Only the controls the supervisor would act on in this status (supervisor.ts: pause needs a runnable project,
+    // resume a paused/stopped/blocked/failed one), so the buttons themselves show whether the project is running.
+    el('div', { class: 'actions' },
+      ['planning', 'debating', 'active', 'auditing', 'releasing'].includes(p.status) ? ctl('pause', 'Pause') : null,
+      ['paused', 'stopped', 'blocked', 'failed'].includes(p.status) ? ctl('resume', 'Resume') : null,
+      p.status !== 'stopped' && p.status !== 'completed' ? ctl('stop', 'Stop', true) : null),
     d.approvals.length ? el('p', { class: 's-warn' }, `${d.approvals.length} approval(s) waiting — `, el('a', { href: '#/approvals' }, 'review')) : null);
   const tabs = el('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Project sections' }, TABS.map((t) => el('button', {
     type: 'button', role: 'tab', 'aria-selected': t === currentTab ? 'true' : 'false', 'aria-controls': 'tabpanel', id: `tab-${t}`,
