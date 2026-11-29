@@ -112,14 +112,19 @@ export function isInternalAddress(addr: string): boolean {
     || /^::[0-9a-f.]/.test(s) || /^0{0,4}:/.test(s) || s.startsWith('2002:');
 }
 
-/** Refused even in open mode: loopback and IPv6 transition forms that carry an IPv4 address. */
+/** Refused even in open mode: loopback and IPv6 transition forms that carry an IPv4 address (deny lists cannot see
+ * the embedded v4). A BlockList parses every textual form, so non-canonical literals (0:0:0:0:0:0:0:1) match too. */
+const OPEN_REFUSED = (() => {
+  const b = new BlockList();
+  b.addSubnet('127.0.0.0', 8, 'ipv4'); b.addSubnet('0.0.0.0', 8, 'ipv4'); // also matches their ::ffff: forms
+  for (const [net, bits] of [['::', 128], ['::1', 128], ['::', 96], ['::ffff:0:0:0', 96], ['64:ff9b::', 96], ['64:ff9b:1::', 48], ['2002::', 16]] as const) b.addSubnet(net, bits, 'ipv6');
+  return b;
+})();
 export function openModeRefused(addr: string): boolean {
-  const s = addr.toLowerCase().replace(/^\[|\]$/g, '');
-  const a = v4(s);
-  if (a) return a[0] === 127 || a[0] === 0;
-  if (s === '::1' || s === '::') return true;
-  return s.startsWith('64:ff9b:') || s.startsWith('2002:') || s.startsWith('::ffff:0:') || /^::[0-9a-f]{1,4}(:[0-9a-f]{1,4})?$/.test(s) || /^::\d+\.\d+\.\d+\.\d+$/.test(s)
-    || /^::ffff:127\./.test(s) || /^::ffff:7f/.test(s);
+  const s = addr.replace(/^\[|\]$/g, '');
+  const fam = isIP(s);
+  if (!fam) return true; // not an address at all: refuse
+  return OPEN_REFUSED.check(s, fam === 6 ? 'ipv6' : 'ipv4');
 }
 
 export class EgressProxy {
