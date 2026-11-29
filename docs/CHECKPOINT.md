@@ -3,6 +3,22 @@
 This file is the durable hand-off for the session building this platform. Update it at each
 milestone boundary.
 
+## HAND-OFF (2026-11-28 18:37 CST): explicit-identity regression fixed; hardware reruns active
+- PR #73 merged as 0cf5b91 after a separate reviewer APPROVED exact head
+  3ece26f8254a7ee8e5983f95f8f26d58b81e615b. The reviewer independently passed build,
+  typecheck, 16 devvm tests and the full Node 22.23.5 suite (112 pass, 0 fail, 4 environment skips).
+- Confirmed regression: an explicit SSH identity reused the lease's authenticated tunnel.
+  Explicit identities now disable multiplexing and authenticate afresh. Regression test failed before the fix.
+- Runtime checkout is clean on origin/main at 0cf5b91; installed controller updated after backups.
+- Original smoke finished 2 PASS / 2 cloud-init timeouts. Original acceptance booted both guests and
+  verified resources, then failed the wrong-key assertion; cleanup completed with no remaining leases.
+- Smoke rerun is active; its first gate now passes. Full rerun results remain pending.
+- The operator's Windows scheduled-task result 267009 means the worker is running; no worker-log text
+  was supplied. The original guest SSH failure was observed directly, but its root cause is unverified.
+- Steps 3b through 6 remain pending. The image timer is not installed. The transient egress service
+  remains active. Wake acceptance remains UNVERIFIED by operator instruction.
+- Continue with the prior hand-off's authorizations and step ordering below.
+
 ## HAND-OFF (2026-11-28 18:05 CST): Claude paused for usage limits; Codex continues
 State at pause:
 - Step 2 DONE. PR #72 merged af798eb (3 security-review rounds, APPROVE at e6316df). Operator ran
