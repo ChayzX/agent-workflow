@@ -3,6 +3,18 @@
 This file is the durable hand-off for the session building this platform. Update it at each
 milestone boundary.
 
+## HAND-OFF (2026-11-29 02:40 CST): CodeRabbit live; reopen hardened; deployed 54266a1
+- The repo default branch is now `main` (operator OK), so CodeRabbit reviews PRs into main. Review-only PR #86 (base
+  review/base-402480e, head main) got a CodeRabbit full review of #75-#84: 3 findings, all fixed in #88 (CodeRabbit
+  plus independent review over 3 rounds; APPROVE at 9b33f92, merged 54266a1): reopen runs in one transaction; it is
+  refused while auditing, releasing or completed, including a paused or stopped release (stop keeps the pre-pause
+  prev_status); the builder test mocks disk space. #86 is closed; deleting its base branch was blocked by the auto-mode
+  classifier and is left to the operator.
+- vm.warmPool=0 (config backed up): spares competed for scarce host RAM. #87: back off on host-RAM refusals (about 150
+  refused 8 GiB requests 23:23-01:45), prune dead lease rows, show running gates on the dashboard.
+- Modmallow: D-001, D-004 and D-006 decided after the #84 reopen; implementation and gates are running. WIP limit 3
+  (maxPerProject+1, gating counts) and 2 agents.
+
 ## HAND-OFF (2026-11-29 01:50 CST): Modmallow unstuck; HawkScan clean
 - HawkScan of the dashboard (main 4b8e776, throwaway instance on loopback 7421, authenticated, all /api routes): 0/0/0.
   Recorded on #83; only wake acceptance is left there.
