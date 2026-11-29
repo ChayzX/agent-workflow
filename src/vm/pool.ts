@@ -438,6 +438,10 @@ export class VmPool {
     if (l.purpose === 'work') {
       const w = l.work_item_id ? this.ctx.db.get<{ status: string }>('SELECT status FROM work_items WHERE id=?', l.work_item_id) : undefined;
       if (!w || ['merged', 'done', 'cancelled', 'blocked'].includes(w.status)) return `work item ${w?.status ?? 'gone'}`;
+      // While the item waits on gates, review or the merge, nothing runs in its VM. Holding it starved the gate VMs of
+      // memory (they need RAM while every gating item kept its own VM), so it is released; a remediation boots a fresh
+      // one and rebuilds the agent's context from checkpoints. reconcile() only calls this for idle leases.
+      if (['gating', 'in_review', 'merge_ready', 'merging'].includes(w.status)) return `work item ${w.status}: VM released while it waits`;
     }
     if (l.project_id) {
       // A paused project keeps its VMs (resumable sessions, partial edits); finished or stopped ones do not.

@@ -505,3 +505,24 @@ test('egress open mode (operator decision): everything except the deny lists, in
   assert.match((await proxy.decide('127.0.0.1', '127.0.0.1', 8080)).reason, /internal address/, 'loopback refused in open mode');
   assert.match((await proxy.decide('127.0.0.1', '[64:ff9b::c633:6407]', 22)).reason, /internal address/, 'NAT64 form of the Oracle VM refused');
 });
+
+test('agent VMs (live finding): an idle work VM is released while its item waits on gates, review or merge', async () => {
+  const fake = installFake();
+  const h = vmHarness(fake);
+  try {
+    const p0 = newDemoProject(h, DEMO_GOAL);
+    await drive(h, () => h.sup.workflow.store.workItems(p0.id).length >= 2, p0.id, { maxTicks: 400 });
+    const [w1, w2] = h.sup.workflow.store.workItems(p0.id);
+    const pool = h.sup.vmPool;
+    const idle = await pool.provision('work', p0.id, w1!.id);
+    const busy = await pool.provision('work', p0.id, w2!.id);
+    h.ctx.db.run("UPDATE work_items SET status='gating' WHERE id IN (?, ?)", w1!.id, w2!.id);
+    h.ctx.db.run("UPDATE projects SET status='active' WHERE id=?", p0.id);
+    pool.claim(busy.id); // a task is still running in this one
+    await pool.reconcile({ runnableWork: true });
+    const st = (id: string) => h.ctx.db.get<{ status: string }>('SELECT status FROM vm_leases WHERE id=?', id)!.status;
+    assert.notEqual(st(idle.id), 'ready', 'idle VM of a gating item is released');
+    assert.equal(st(busy.id), 'ready', 'a VM in use is never released');
+    pool.release(busy.id);
+  } finally { h.cleanup(); }
+});
