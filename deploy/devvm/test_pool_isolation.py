@@ -52,6 +52,34 @@ class GuestAddressing(unittest.TestCase):
                 worker.provision(dict(id="b" * 32, cpus=1, ram_mib=1024, disk_gib=8, ttl_minutes=5, public_key=key))
             self.assertEqual(list((Path(root) / "leases").glob("*")) if (Path(root) / "leases").exists() else [], [])
 
+    def test_builder_gets_the_smallest_disk_and_clones_the_installed_image(self):
+        with tempfile.TemporaryDirectory() as root:
+            config = Path(root) / "host.json"
+            config.write_text(json.dumps({"root": root, "image": "installed.vdi"}))
+            worker = host.Host(config)
+            import base64, struct
+            blob = b"".join(struct.pack(">I", len(f)) + f for f in (b"ssh-ed25519", b"k" * 32))
+            key = "ssh-ed25519 " + base64.b64encode(blob).decode()
+            disks = []
+            leases = {}
+
+            def vbox(*args, **kwargs):
+                disks.append(args[2])
+                return "UUID: x\nCapacity:       3072 MBytes\n"
+            with mock.patch.object(host, "pool_network", lambda cfg: NET), \
+                    mock.patch.object(host, "free_memory_mib", lambda: 1 << 20), \
+                    mock.patch.object(host, "total_memory_mib", lambda: 1 << 20), \
+                    mock.patch.object(worker, "image", lambda: "captured-32gib.vdi"), \
+                    mock.patch.object(worker, "vbox", vbox), \
+                    mock.patch.object(worker, "terraform", lambda *a: None), \
+                    mock.patch.object(worker, "describe", lambda lease: lease), \
+                    mock.patch.object(worker, "write_lease", lambda lease: leases.update({lease["id"]: dict(lease)})), \
+                    mock.patch.object(worker, "read_lease", lambda value: dict(leases[value])):
+                worker.provision(dict(id="c" * 32, cpus=1, ram_mib=1024, disk_gib=32, ttl_minutes=5, public_key=key,
+                                      purpose="image"))
+            self.assertEqual(leases["c" * 32]["disk_gib"], host.RANGES["disk_gib"][0])
+            self.assertEqual(disks, ["installed.vdi"])
+
     def test_preflight_checks_every_condition(self):
         for needle in ("host_ip", "InterfaceDescription", "ms_tcpip6", "Forwarding", "WeakHostSend", "WeakHostReceive",
                        "TcpipNetbiosOptions", "MpsSvc", "PolicyStore ActiveStore", "DisabledInterfaceAliases",
@@ -138,17 +166,12 @@ class ControllerTunnel(unittest.TestCase):
         def run(argv, **kwargs):
             seen["argv"] = argv
             return subprocess.CompletedProcess(argv, 0)
-        def provision(*args, **kwargs):
-            seen["size"] = args[1:4]
-            return LEASE
-        with mock.patch.object(devvm, "provision", provision), \
+        with mock.patch.object(devvm, "provision", lambda *a, **k: LEASE), \
                 mock.patch.object(devvm, "request", lambda *a, **k: {"image": "x"}), \
                 mock.patch.object(devvm, "destroy", lambda *a, **k: None), \
                 mock.patch.object(devvm.subprocess, "run", run):
             devvm.image_build()
         self.assertIn("PROXY=http://127.0.0.1:3128", seen["argv"][-1])
-        # A builder disk larger than the smallest lease would make every smaller lease fail to clone the image.
-        self.assertEqual(seen["size"], (4, 8192, 8))
 
 
 if __name__ == "__main__":
