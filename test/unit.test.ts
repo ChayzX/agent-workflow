@@ -404,4 +404,8 @@ test('debate: security resolutions match by cited objection ID, not only by quot
   assert.deepEqual(unresolvedAfter(sec, [{ objection: 'S1', resolution: '  ' }, { objection: sec[1], resolution: 'quoted' }]), [sec[0]], 'blank resolution does not count; quoted text still does');
   assert.deepEqual(unresolvedAfter(sec, [{ objection: '', resolution: 'resolves nothing' }]), sec, 'an empty citation resolves nothing');
   assert.deepEqual(unresolvedAfter(Array.from({ length: 10 }, (_, i) => `o${i}`).slice(0, 1), [{ objection: 'S10', resolution: 'x' }]), ['o0'], 'S10 is not S1');
+  assert.deepEqual(unresolvedAfter(sec, [{ objection: 'S1 S2 all addressed', resolution: 'fine' }]), [sec[1]], 'one resolution resolves one objection');
+  assert.deepEqual(unresolvedAfter(sec, [{ objection: 'see S2', resolution: 'fine' }]), sec, 'the ID must lead the citation');
+  assert.deepEqual(unresolvedAfter(sec, [{ objection: 'Keep', resolution: 'fine' }]), sec, 'short text citations do not match');
+  assert.deepEqual(unresolvedAfter([sec[0], sec[0]], [{ objection: sec[0], resolution: 'once' }]), [sec[0]], 'one quoted resolution covers one objection');
 });

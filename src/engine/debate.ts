@@ -169,13 +169,26 @@ export class DebateEngine {
 /** Stable ID of the i-th open security-critical objection, as rendered for the decision owner. */
 export function objectionId(i: number): string { return `S${i + 1}`; }
 
-/** Objections without a non-empty resolution, matched by cited ID (S1, S2, ...) or, as before, by quoted text. */
+/**
+ * Objections still unresolved. Each resolution with a non-empty text resolves at most one objection: the one whose ID
+ * it starts with (S1, S2, ...), or, only without an ID prefix, the first open objection that its quoted text
+ * (at least 20 characters) matches.
+ */
 export function unresolvedAfter(sec: string[], res: Array<{ objection?: string; resolution?: string }>): string[] {
-  return sec.filter((o, i) => !res.some((r) => {
-    if (!r.resolution?.trim()) return false;
-    const cited = r.objection ?? '';
-    if (!cited.trim()) return false; // an empty citation resolves nothing
-    if (new RegExp(`\\b${objectionId(i)}\\b`).test(cited)) return true;
-    return cited.toLowerCase().includes(o.toLowerCase().slice(0, 30)) || o.toLowerCase().includes(cited.toLowerCase().slice(0, 30));
-  }));
+  const done = new Set<number>();
+  for (const r of res) {
+    if (!r.resolution?.trim()) continue;
+    const cited = (r.objection ?? '').trim();
+    const id = /^\[?S(\d+)\b/.exec(cited);
+    if (id) {
+      const i = Number(id[1]) - 1;
+      if (i >= 0 && i < sec.length) done.add(i);
+      continue;
+    }
+    if (cited.length < 20) continue;
+    const c = cited.toLowerCase();
+    const i = sec.findIndex((o, k) => !done.has(k) && (c.includes(o.toLowerCase().slice(0, 30)) || o.toLowerCase().includes(c.slice(0, 30))));
+    if (i >= 0) done.add(i);
+  }
+  return sec.filter((_, i) => !done.has(i));
 }
