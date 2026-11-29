@@ -766,11 +766,16 @@ test('live finding (Modmallow): a plain .npmrc is not a secret; npm auth lines i
     writeFileSync(join(dir, '.npmrc'), 'engine-strict=true\nsave-exact=true\nfund=false\n');
     assert.deepEqual(scanTree(dir), [], 'settings-only .npmrc ships to gate VMs');
     for (const line of ['//registry.npmjs.org/:_authToken=npm_abcdefghijklmnop', '_auth=dXNlcjpwYXNz', '//registry.corp.internal/:_password=c2VjcmV0']) {
-      assert.equal(scanText('.npmrc', `fund=false\n${line}\n`).some((h) => h.rule === 'npm-auth'), true, line);
+      assert.equal(scanText('.npmrc', `fund=false\n${line}\n`).some((h) => h.rule.startsWith('npm-')), true, line);
     }
     assert.equal(scanText('.npmrc', '_authToken=\n').length, 0, 'an empty value is not a credential');
     for (const ref of ['//registry.npmjs.org/:_authToken=${NPM_TOKEN}', '_auth="${NPM_AUTH}"']) assert.equal(scanText('.npmrc', ref + '\n').length, 0, `interpolation ${ref}`);
     assert.equal(scanText('app/settings.py', '    _password = None\n').length, 0, 'the npm rule applies to .npmrc files only');
+    assert.ok(scanText('ci/setup.sh', 'echo "//registry.npmjs.org/:_authToken=npm_realtokenvalue0123" > ~/.npmrc\n').length > 0, '_authToken counts in any file');
+    assert.ok(scanText('notes.txt', `token npm_${'a1B2'.repeat(9)}\n`).some((h) => h.rule === 'npm-token'), 'npm_ tokens anywhere');
+    assert.ok(scanText('.NPMRC', '_auth=dXNlcjpwYXNz\n').length > 0, 'case-insensitive .npmrc');
+    writeFileSync(join(dir, '.npmrc'), `${'x'.repeat(5000)} //registry.npmjs.org/:_authToken=npm_realtokenvalue0123\n`);
+    assert.ok(scanTree(dir).length > 0, 'a long line in .npmrc is still scanned');
     writeFileSync(join(dir, '.npmrc'), Buffer.concat([Buffer.from('//registry.npmjs.org/:_authToken=npm_realtokenvalue0123\n'), Buffer.alloc(16, 0)]));
     assert.equal(scanTree(dir).some((h) => h.rule === 'npm-auth'), true, 'a binary-padded .npmrc is still scanned');
   } finally { rmSync(dir, { recursive: true, force: true }); }

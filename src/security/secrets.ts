@@ -4,7 +4,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 
 export interface SecretHit { path: string; line: number; rule: string; excerpt: string }
 
-const NPMRC = /(^|\/)\.npmrc$/;
+const NPMRC = /(^|\/)\.npmrc$/i;
 
 const RULES: Array<[string, RegExp]> = [
   ['github-token', /\b(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})\b/],
@@ -14,8 +14,11 @@ const RULES: Array<[string, RegExp]> = [
   ['slack-token', /\bxox[baprs]-[0-9A-Za-z-]{20,}/],
   ['private-key', /-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----/],
   // npm auth in an .npmrc (or any file): _authToken, _auth or _password with a value. A plain .npmrc is allowed.
-  // Only in .npmrc files (see NPMRC); a ${VAR} interpolation is a reference, not a secret.
-  ['npm-auth', /(?:^|[\s:])_(?:authToken|auth|password)\s*=\s*(?!["']?\$\{[A-Za-z_]\w*\}["']?\s*$)\S+/],
+  // npm credentials. _authToken counts in any file; the bare _auth/_password forms only in .npmrc files (see NPMRC),
+  // since code uses those names too. A ${VAR} interpolation is a reference, not a secret.
+  ['npm-token', /\bnpm_[A-Za-z0-9]{36}\b/],
+  ['npm-auth-token', /(?:^|[\s:])_authToken\s*=\s*(?!["']?\$\{[A-Za-z_]\w*\}["']?\s*$)\S+/],
+  ['npm-auth', /(?:^|[\s:])_(?:auth|password)\s*=\s*(?!["']?\$\{[A-Za-z_]\w*\}["']?\s*$)\S+/],
   ['generic-assigned-secret', /(?:password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|id[_-]?token)["']?\s*[:=]\s*["'][A-Za-z0-9+/_.\-]{16,}["']/i],
 ];
 
@@ -83,7 +86,8 @@ export function scanTree(root: string, opts: { includeDeps?: boolean; exhaustive
       if (st.size > 2 * 1024 * 1024 && !NPMRC.test(rel)) continue;
       const buf = readFileSync(p);
       if (buf.includes(0) && !NPMRC.test(rel)) continue; // binary
-      hits.push(...scanText(rel, buf.toString('utf8')));
+      // .npmrc: long lines are scanned too (a padded line must not hide a token).
+      hits.push(...scanText(rel, buf.toString('utf8'), NPMRC.test(rel) ? { longLines: true } : {}));
     }
   };
   walk(root);
