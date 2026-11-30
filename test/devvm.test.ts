@@ -464,11 +464,21 @@ test('devvm (#92): a VM connection lost mid-batch is retried once, then counted 
   try {
     const { GateBackendUnavailableError: Unavailable } = await import('../src/engine/gate-backend.js');
     const gates = [{ name: 'a', command: 'true', required: true }] as never;
+    const run = () => runGates(h.ctx, { projectId: 'p1', workItemId: null, scope: 'task', cwd: dir, commit, gates });
+    const other = repoWith({ 'x.txt': 'x\n' });
+    const runOther = () => runGates(h.ctx, { projectId: 'p1', workItemId: null, scope: 'task', cwd: other.dir, commit: other.commit, gates });
     fake.setMode({ lostMidway: true });
-    await assert.rejects(runGates(h.ctx, { projectId: 'p1', workItemId: null, scope: 'task', cwd: dir, commit, gates }), Unavailable, 'first drop: wait and retry');
+    await assert.rejects(run(), Unavailable, 'first drop: wait and retry');
     h.clock.advance(60 * 60_000);
-    const s = await runGates(h.ctx, { projectId: 'p1', workItemId: null, scope: 'task', cwd: dir, commit, gates });
-    assert.equal(s.results[0]!.status, 'error', 'second drop on the same commit: the commit\'s own error, no global hold');
-    assert.match(s.results[0]!.excerpt, /lost 2 times/);
+    await assert.rejects(run(), Unavailable, 'a second drop with no healthy batch in between is still the host\'s');
+    h.clock.advance(60 * 60_000);
+    fake.setMode({}); await runOther(); // the host completes another batch: it is healthy
+    fake.setMode({ lostMidway: true }); h.clock.advance(60 * 60_000);
+    const s = await run();
+    assert.equal(s.results[0]!.status, 'error', 'repeated drop while the host is healthy: the commit\'s own error, no hold');
+    assert.match(s.results[0]!.excerpt, /lost 3 times/);
+    fake.setMode({}); h.clock.advance(60 * 60_000);
+    assert.equal((await run()).results[0]!.status, 'pass', 'a batch that returns results clears the record');
+    assert.equal(h.ctx.db.meta(`batchdrop:task:${commit}`), undefined);
   } finally { h.cleanup(); }
 });
