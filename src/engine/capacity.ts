@@ -142,7 +142,8 @@ export class CapacityManager {
           return;
         }
         // No reset time in the failure: estimate with backoff, but ask a usage-free probe for the real reset right away.
-        this.markExhausted(provider, f, !f.resetAt);
+        // A reset parsed from free text is not the provider's word: confirm with a usage-free probe right away.
+        this.markExhausted(provider, f, !f.resetAt || f.resetSource !== 'provider');
         return;
       case 'rate_limit': {
         const until = f.resetAt ?? this.clock.now() + 60_000 * Math.min(2 ** s.consecutive_failures, 15);
@@ -172,7 +173,9 @@ export class CapacityManager {
     this.set(provider, {
       status: 'exhausted', reset_at: resetAt, reset_source: f.resetAt ? (f.resetSource ?? 'provider') : 'backoff', limit_kind: f.limitKind ?? 'unknown',
       backoff_level: level, failures: s.failures + 1, consecutive_failures: s.consecutive_failures + 1, next_probe_at: resetAt,
-      details: JSON.stringify({ ...json<Record<string, unknown>>(s.details, {}), probeSoon }),
+      // parsedLimit: the limit came from free text (agent output, logs), not a provider signal; a probe that shows real
+      // windows with capacity may clear it early.
+      details: JSON.stringify({ ...json<Record<string, unknown>>(s.details, {}), probeSoon, parsedLimit: !!f.resetAt && f.resetSource === 'parsed' }),
     }, `usage limit (${f.limitKind ?? 'unknown'})`);
   }
 
@@ -201,7 +204,9 @@ export class CapacityManager {
         if (adapter.capabilities().capacityProbe === 'non-model') {
           const p = await adapter.probeCapacity().catch(() => null);
           const early = probeSoon && s.reset_at > now;
-          if (early && !(p?.available === false && p.resetAt && p.resetAt > now)) {
+          const parsedCleared = json<{ parsedLimit?: boolean }>(s.details, {}).parsedLimit && p?.available === true && p.windows.length > 0
+            && p.windows.every((w) => w.status !== 'rejected');
+          if (early && !parsedCleared && !(p?.available === false && p.resetAt && p.resetAt > now)) {
             // Early probe: only a provider-reported reset replaces the estimate. "Available" right after the provider refused
             // work is not trusted (it would flap), and "limited, no reset" must not escalate the backoff a second time.
             this.db.run('UPDATE provider_state SET details=? WHERE provider=?', JSON.stringify({ ...json(s.details, {}), probeSoon: false }), id);

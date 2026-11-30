@@ -336,7 +336,27 @@ test('capacity (operator verification): a usage limit without a reset time is co
   assert.equal(cap.get('claude').status, 'exhausted');
   await cap.tick(new Map([['claude', adapter]]));
   assert.equal(probes, 2, 'one early probe only');
+  // A limit read from free text with a parsed reset is checked at once, and real windows with capacity clear it.
+  cap.recordFailure('codex', { cls: 'usage_limit', message: 'try again at 3:45 AM', resetAt: clock.now() + 6 * 3600_000, resetSource: 'parsed', limitKind: 'unknown' });
+  answer = { available: true, resetAt: null, windows: [{ window: 'primary_300m', status: 'allowed', utilization: 0 }] };
+  await cap.tick(new Map([['codex', adapter]]));
+  assert.equal(cap.get('codex').status, 'available', 'parsed limit cleared by a probe showing real capacity');
   db.close();
+});
+
+test('claude adapter: rate_limit_event JSON or agent text about limits is not a provider limit', async () => {
+  const d = tmp();
+  const cfg = defaultConfig(d);
+  const ev = `echo '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1795756200,"rateLimitType":"five_hour"},"session_id":"s"}'`;
+  const run = async (script: string) => {
+    const a = new ClaudeAdapter({ ...cfg.providers.claude!, command: fakeCli(d, 'c' + Math.random().toString(36).slice(2), script) }, new ManualClock(), {});
+    return a.execute({ prompt: 'x', cwd: d, mode: 'read-only', timeoutMs: 10000, env: { PATH: process.env.PATH! }, meta: { taskId: 't', taskKind: 'answer', role: 'x', projectId: 'p', attempt: 1 } });
+  };
+  const crashed = await run(`cat >/dev/null; ${ev}; exit 1`);
+  assert.notEqual(crashed.failure?.cls, 'rate_limit', 'event-stream JSON is not classified');
+  const prose = await run(`cat >/dev/null; ${ev}; echo '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Twitch rate limit handling: usage limit reached in tests","session_id":"s"}'; exit 1`);
+  assert.equal(prose.failure?.cls, 'unknown', 'agent text with allowed events is not a limit');
+  rmSync(d, { recursive: true, force: true });
 });
 
 test('capacity: a probe that finds no login marks auth_required, not a usage limit, and recovers on login', async () => {

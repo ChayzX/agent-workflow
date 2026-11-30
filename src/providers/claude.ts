@@ -173,6 +173,9 @@ export class ClaudeAdapter implements ProviderAdapter {
         const failure = classifyText(msg, now);
         if (res.subtype === 'error_max_turns') failure.cls = 'task_failure';
         if (/structured_output/.test(String(res.subtype)) && failure.cls === 'unknown') failure.cls = 'invalid_output';
+        // The message is mostly the agent's own text: when the run's rate-limit events all said "allowed" and there was no
+        // 429, a limit phrase in it is not the provider's (an agent writing about rate limits must not stop dispatch).
+        if ((failure.cls === 'usage_limit' || failure.cls === 'rate_limit') && !rejected && rateLimits.length && res.api_error_status !== 429) failure.cls = 'unknown';
         if (rejected) Object.assign(failure, { cls: 'usage_limit', resetAt: rejected.resetsAt ?? failure.resetAt, resetSource: rejected.resetsAt ? 'provider' : failure.resetSource, limitKind: rejected.window });
         return { ...base, ok: false, failure };
       }
@@ -184,7 +187,10 @@ export class ClaudeAdapter implements ProviderAdapter {
       }
       return { ...base, ok: true };
     }
-    const tail = (run.stderr + '\n' + run.stdout).slice(-3000);
+    // Classify stderr and plain stdout only: the JSON event stream carries rate_limit_event lines (even "allowed" ones)
+    // and agent text, which must not read as a provider limit when a run is killed or crashes.
+    const plain = run.stdout.split('\n').filter((l) => !l.trimStart().startsWith('{')).join('\n');
+    const tail = (run.stderr + '\n' + plain).slice(-3000);
     const failure = classifyText(tail, now);
     if (rejected) Object.assign(failure, { cls: 'usage_limit', resetAt: rejected.resetsAt, resetSource: 'provider', limitKind: rejected.window });
     if (failure.cls === 'unknown' && run.signal) {
