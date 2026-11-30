@@ -61,6 +61,19 @@ export async function runGates(ctx: Ctx, opts: { projectId: string; workItemId: 
     const started = ctx.clock.now();
     ctx.events.emit('gates.step', `${opts.scope} gates on ${opts.commit.slice(0, 8)}: ${opts.gates.length} gate(s)${setup ? ' after setup' : ''} in one VM`, { projectId: opts.projectId });
     const b = await runVmBatch(ctx.cfg.vm.command!, prepared, timeouts, setupStep, ctx.cfg.security.gateNetwork, ctx.cfg.vm.gate);
+    if (b.lostMidway) {
+      // The commit's own code can crash its VM. The first drop is treated as an outage (retried); a second one for the
+      // same commit is the commit's failure, so no commit can hold every project's gates forever.
+      const key = `batchdrop:${opts.commit}`;
+      const drops = Number(ctx.db.meta(key) ?? 0) + 1;
+      ctx.db.setMeta(key, String(drops));
+      if (drops < 2) {
+        const reason = 'gate batch: the VM connection was lost while the gates ran; retrying once';
+        holdGates(ctx, reason);
+        throw new GateBackendUnavailableError(reason);
+      }
+      b.spawnError = `the VM connection was lost ${drops} times while this commit's gates ran (the commit may crash its VM, e.g. out of memory)`;
+    }
     if (b.unavailable) {
       const reason = `gate batch: ${b.stderr.trim().split('\n').filter((l) => /devvm|ssh|unavailable/i.test(l)).slice(-2).join(' ') || 'devvm did not run the batch'}`;
       holdGates(ctx, reason);

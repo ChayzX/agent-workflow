@@ -456,3 +456,19 @@ test('devvm (#92): a commit with credentials is never exported; every batched ga
     assert.equal(fake.gates().length, 0, 'nothing reached a VM');
   } finally { h.cleanup(); }
 });
+
+test('devvm (#92): a VM connection lost mid-batch is retried once, then counted against the commit', async () => {
+  const fake = installFake();
+  const { dir, commit } = repoWith({ 'probe.txt': 'ok\n' });
+  const h = makeHarness(noAgents, (c) => { c.security.gateBackend = 'devvm'; c.vm.command = fake.bin; });
+  try {
+    const { GateBackendUnavailableError: Unavailable } = await import('../src/engine/gate-backend.js');
+    const gates = [{ name: 'a', command: 'true', required: true }] as never;
+    fake.setMode({ lostMidway: true });
+    await assert.rejects(runGates(h.ctx, { projectId: 'p1', workItemId: null, scope: 'task', cwd: dir, commit, gates }), Unavailable, 'first drop: wait and retry');
+    h.clock.advance(60 * 60_000);
+    const s = await runGates(h.ctx, { projectId: 'p1', workItemId: null, scope: 'task', cwd: dir, commit, gates });
+    assert.equal(s.results[0]!.status, 'error', 'second drop on the same commit: the commit\'s own error, no global hold');
+    assert.match(s.results[0]!.excerpt, /lost 2 times/);
+  } finally { h.cleanup(); }
+});

@@ -383,6 +383,7 @@ def gate(command, cpus, ram_mib, disk_gib, ttl_minutes, network, status_file=Non
             print(f"Lease {value} cleanup will be retried by the host reaper: {exc}", file=sys.stderr)
 
 
+EX_LOST_MIDWAY = 4  # gate-batch: the SSH session dropped after gate code had started
 LOG_CAP = 2 * 1024 * 1024  # per step, like the orchestrator's maxCaptureBytes for one gate's output
 
 
@@ -498,10 +499,11 @@ def gate_batch(spec_file, out_dir, cpus, ram_mib, disk_gib, ttl_minutes, network
                 expected += [f"{tag}.rc" for tag, _, _ in steps]
         missing = [name for name in expected if not (out / name).exists()]
         if missing and transport == 255:
-            # The SSH session dropped mid-batch: an infrastructure outage, not the commit's failure.
-            print(f"devvm: unavailable: the VM connection was lost during the batch (missing {', '.join(missing[:3])})",
+            # The SSH session dropped after the commit's own code started: possibly the infrastructure, possibly the
+            # code (it can crash its VM). Exit 4 lets the orchestrator retry once and then count it as the commit's.
+            print(f"devvm: the VM connection was lost during the batch (missing {', '.join(missing[:3])})",
                   file=sys.stderr, flush=True)
-            return EX_UNAVAILABLE
+            return EX_LOST_MIDWAY
         if missing:
             print(f"devvm: the batch results are incomplete (missing {', '.join(missing[:3])})", file=sys.stderr, flush=True)
             return 3
