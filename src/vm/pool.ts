@@ -23,6 +23,9 @@ import { scanTree } from '../security/secrets.js';
 import { git, type Workspace } from '../git/git.js';
 import { CAPACITY_WAIT, checkDevVmExecutable, devvm, devvmEnv, EX_SSH, EX_UNAVAILABLE, resolveDevVm } from './devvm.js';
 
+/** devvm provision waits up to its 15-minute boot deadline; leave headroom for wake and terraform apply. */
+const PROVISION_TIMEOUT_MS = 22 * 60_000;
+
 export type LeasePurpose = 'work' | 'review' | 'warm';
 export interface LeaseRow {
   id: string; project_id: string | null; work_item_id: string | null; purpose: LeasePurpose; status: 'provisioning' | 'ready' | 'destroying' | 'gone';
@@ -170,7 +173,7 @@ export class VmPool {
     // Recorded BEFORE the VM exists, so a crash mid-provision leaves a row the next start reaps.
     this.ctx.db.run('INSERT INTO vm_leases(id, project_id, work_item_id, purpose, status, cpus, ram_mib, disk_gib, expires_at, generation, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
       id, projectId, workItemId, purpose, 'provisioning', size.cpus, size.ramMib, size.diskGib, null, generation, now, now);
-    const r = await this.call(['provision', '--id', id, '--cpus', String(size.cpus), '--ram-mib', String(size.ramMib), '--disk-gib', String(size.diskGib), '--ttl-minutes', String(this.ctx.cfg.vm.agent.ttlMinutes)], { timeoutMs: 12 * 60_000 });
+    const r = await this.call(['provision', '--id', id, '--cpus', String(size.cpus), '--ram-mib', String(size.ramMib), '--disk-gib', String(size.diskGib), '--ttl-minutes', String(this.ctx.cfg.vm.agent.ttlMinutes)], { timeoutMs: PROVISION_TIMEOUT_MS });
     if (r.code !== 0) {
       this.setRow(id, { status: 'gone', error: r.stderr.slice(0, 500) });
       await this.call(['destroy', id], { timeoutMs: 5 * 60_000 }).catch(() => undefined);

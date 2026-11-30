@@ -32,6 +32,7 @@ EX_UNAVAILABLE = 75
 # lease's SSH ControlMaster to the controller's egress proxy ("proxy" in config.json, on the controller's loopback).
 GUEST_PROXY_PORT = 3128
 GUEST_PROXY = f"http://127.0.0.1:{GUEST_PROXY_PORT}"
+BOOT_DEADLINE_SEC = 900  # first boot plus cloud-init, under concurrent load
 GUEST_IP = re.compile(r"(?:10|172\.(?:1[6-9]|2\d|3[01])|192\.168)(?:\.\d{1,3}){2,3}")
 
 
@@ -259,8 +260,8 @@ def provision(value, cpus, ram_mib, disk_gib, ttl_minutes, public_key=None, purp
         save_json(folder / "lease.json", lease)
         if not public_key:
             # Without AMD-V/VT-x VirtualBox runs on the Hyper-V API (NEM), where a
-            # first boot measured ~2.5 minutes; concurrent boots take longer.
-            deadline = min(time.time() + 420, lease["expires_at"])
+            # first boot measured ~2.5 minutes; with ~10 concurrent VMs boots exceeded 7 minutes.
+            deadline = min(time.time() + BOOT_DEADLINE_SEC, lease["expires_at"])
             while time.time() < deadline:
                 try:
                     check = subprocess.run(guest_ssh(lease, quiet=True) + ["dev@localhost", "cloud-init status --wait"],
