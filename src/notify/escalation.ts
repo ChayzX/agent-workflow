@@ -196,7 +196,9 @@ export class Escalation {
     const open = this.ctx.db.all<WaitRow>('SELECT * FROM waits WHERE resolved_at IS NULL AND acked_at IS NULL ORDER BY blocking DESC, opened_at');
     // ---- messages (batched: everything due right now goes into one message)
     // A backend outage (VM host asleep, slow boots) usually heals by itself: only a lasting one reaches the phone.
-    const after = (w: WaitRow) => (w.kind === 'backend' ? Math.max(this.cfg.messageAfterMin, this.cfg.backendMessageAfterMin ?? 30) : this.cfg.messageAfterMin);
+    // A misconfigured backend (security.vm_backend_unavailable) never heals by itself: it keeps the normal delay.
+    const after = (w: WaitRow) => (w.kind === 'backend' && w.ref !== 'security.vm_backend_unavailable'
+      ? Math.max(this.cfg.messageAfterMin, this.cfg.backendMessageAfterMin) : this.cfg.messageAfterMin);
     const due = open.filter((w) => now >= w.opened_at + after(w) * 60_000 && (w.message_status === null
       // A failed send is retried every messageAfterMin, 3 attempts in all.
       || (w.message_status === 'failed' && w.message_attempts < 3 && (w.message_at ?? 0) + this.cfg.messageAfterMin * 60_000 <= now)
