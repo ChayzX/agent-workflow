@@ -181,7 +181,7 @@ class ControllerTunnel(unittest.TestCase):
             devvm.image_build()
         self.assertIn("PROXY=http://127.0.0.1:3128", seen["argv"][-1])
 
-    def _batch(self, members, spec, network=True, read_rc=0, raw=None):
+    def _batch(self, members, spec, network=True, read_rc=0, raw=None, transport=0):
         import io as _io, tarfile as _tar
         buf = _io.BytesIO()
         with _tar.open(fileobj=buf, mode="w") as t:
@@ -206,7 +206,7 @@ class ControllerTunnel(unittest.TestCase):
         out = Path(d) / "out"
         with mock.patch.object(devvm, "provision", lambda *a, **k: LEASE), \
                 mock.patch.object(devvm, "destroy", lambda *a, **k: None), \
-                mock.patch.object(devvm.subprocess, "run", lambda argv, **k: calls.append(argv) or subprocess.CompletedProcess(argv, 0)), \
+                mock.patch.object(devvm.subprocess, "run", lambda argv, **k: calls.append(argv) or subprocess.CompletedProcess(argv, transport)), \
                 mock.patch.object(devvm.subprocess, "Popen", Reader):
             rc = devvm.gate_batch(specf, out, 2, 2048, 12, 30, network=network)
         return rc, out, calls, d
@@ -224,6 +224,7 @@ class ControllerTunnel(unittest.TestCase):
         self.assertIn(f"| tail -c {devvm.LOG_CAP} >", script, "logs are capped in the guest")
         self.assertIn('if [ "$(cat "$status/setup.rc")" != 0 ]; then exit 0; fi', script, "gates skipped after a failed setup")
         self.assertIn("HTTPS_PROXY=http://127.0.0.1:3128", script)
+        self.assertIn("sudo tee -a /etc/cron.deny /etc/at.deny", script, "no scheduled jobs for devgate")
         self.assertEqual(sorted(p.name for p in out.iterdir()), ["0.log", "0.rc", "1.rc", "setup.rc", "unpack.rc"])
         self.assertEqual((out / "0.log").read_bytes(), b"ok\n", "a ../ member cannot overwrite a result")
         self.assertFalse((Path(d) / "0.log").exists())
@@ -241,6 +242,10 @@ class ControllerTunnel(unittest.TestCase):
         self.assertEqual(rc, 3, "a step without status is never a pass")
         rc, *_ = self._batch([("0.rc", b"0\n", "")], spec)
         self.assertEqual(rc, 3, "results without unpack status are incomplete")
+        rc, *_ = self._batch([], spec, read_rc=255, raw=b"")
+        self.assertEqual(rc, devvm.EX_UNAVAILABLE, "nothing read over a lost transport is an outage")
+        rc, *_ = self._batch([("unpack.rc", b"0\n", ""), ("0.rc", b"0\n", "")], spec, transport=255)
+        self.assertEqual(rc, devvm.EX_UNAVAILABLE, "SSH dropped mid-batch: an outage, not gate errors")
         rc, *_ = self._batch([], spec, read_rc=255, raw=b"")
         self.assertEqual(rc, devvm.EX_UNAVAILABLE, "nothing read over a lost transport is an outage")
         rc, *_ = self._batch([("unpack.rc", b"0\n", "")], {"gates": [{"command": "true", "timeout_sec": "x"}]})

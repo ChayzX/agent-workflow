@@ -427,7 +427,9 @@ def gate_batch(spec_file, out_dir, cpus, ram_mib, disk_gib, ttl_minutes, network
                     f"timeout --kill-after=15 {timeout_sec} /bin/bash -c {shlex.quote(command)} 2>&1 "
                     f'| tail -c {LOG_CAP} > "$status/{tag}.log"; rc=${{PIPESTATUS[0]}}; '
                     f'sudo pkill -KILL -u devgate 2>/dev/null; printf "%s\\n" "$rc" > "$status/{tag}.rc"')
+        # Scheduled jobs (cron, at) would start outside the per-step PID namespace: deny them to devgate first.
         parts = [f'set -u; status="{status_dir}"; directory={directory}; mkdir -m 700 "$status"; ',
+                 'printf "devgate\\n" | sudo tee -a /etc/cron.deny /etc/at.deny >/dev/null 2>&1; ',
                  'if mkdir -m 700 "$directory" && tar --no-same-owner --no-same-permissions -xf - -C "$directory" '
                  '&& sudo chown -hR devgate:devgate "$directory"; then echo 0 > "$status/unpack.rc"; '
                  'else printf "%s\\n" "$?" > "$status/unpack.rc"; exit 0; fi; ']
@@ -495,6 +497,11 @@ def gate_batch(spec_file, out_dir, cpus, ram_mib, disk_gib, ttl_minutes, network
             if not setup or (out / "setup.rc").exists() and (out / "setup.rc").read_text().strip() == "0":
                 expected += [f"{tag}.rc" for tag, _, _ in steps]
         missing = [name for name in expected if not (out / name).exists()]
+        if missing and transport == 255:
+            # The SSH session dropped mid-batch: an infrastructure outage, not the commit's failure.
+            print(f"devvm: unavailable: the VM connection was lost during the batch (missing {', '.join(missing[:3])})",
+                  file=sys.stderr, flush=True)
+            return EX_UNAVAILABLE
         if missing:
             print(f"devvm: the batch results are incomplete (missing {', '.join(missing[:3])})", file=sys.stderr, flush=True)
             return 3
