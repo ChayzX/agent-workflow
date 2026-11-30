@@ -123,6 +123,7 @@ switch (op) {
       const x = spawnSync('tar', ['-xf', join(root, 'source.tar'), '-C', work]);
       writeFileSync(join(out, 'unpack.rc'), `${x.status ?? 1}\n`);
       if (x.status !== 0) break;
+      if (settings.lostMidway) { process.stderr.write('devvm: the VM connection was lost during the batch\n'); process.exitCode = 4; break; }
       const env = { PATH: process.env.PATH, HOME: join(root, 'home', 'dev'), LANG: 'C.UTF-8', FAKE_GUEST_ROOT: root, CI: 'true' }; // like runIn: nothing from the controller
       const step = (tag, command, timeoutSec) => {
         const r = spawnSync('/bin/bash', ['-c', command], { cwd: work, env, encoding: 'utf8', timeout: timeoutSec * 1000 });

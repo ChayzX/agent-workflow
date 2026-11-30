@@ -163,6 +163,8 @@ export async function runVmCommand(executable: string, prepared: PreparedSource,
 export interface BatchStepResult { exitCode: number | null; output: string; timedOut: boolean }
 export interface BatchResult {
   unavailable: boolean; durationMs: number; spawnError?: string;
+  /** The VM connection dropped after the commit's code had started (devvm exit 4): retried once, then the commit's. */
+  lostMidway?: boolean;
   unpack: number | null; setup: BatchStepResult | null; steps: Array<BatchStepResult | null>; stderr: string;
 }
 
@@ -193,6 +195,9 @@ export async function runVmBatch(executable: string, prepared: PreparedSource, g
     const r = await devvm(executable, args, { stdin: createReadStream(prepared.archive), timeoutMs: budgetMs });
     const read = (name: string): string | null => (existsSync(join(out, name)) ? readFileSync(join(out, name), 'utf8') : null);
     const rc = (name: string): number | null => { const v = read(name)?.trim(); return v !== undefined && v !== null && /^\d+$/.test(v) ? Number(v) : null; };
+    if (r.exitCode === 4) {
+      return { unavailable: false, lostMidway: true, durationMs: Date.now() - started, unpack: null, setup: null, steps: gates.map(() => null), stderr: r.stderr };
+    }
     if (r.exitCode === 3) {
       // devvm ran the batch but could not read back trustworthy results: every gate is an error, never a pass.
       return { unavailable: false, spawnError: `the gate batch results could not be read back: ${(r.stderr || '').trim().split('\n').slice(-1)[0] ?? ''}`,

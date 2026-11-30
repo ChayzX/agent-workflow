@@ -456,3 +456,36 @@ test('devvm (#92): a commit with credentials is never exported; every batched ga
     assert.equal(fake.gates().length, 0, 'nothing reached a VM');
   } finally { h.cleanup(); }
 });
+
+test('devvm (#92): a VM connection lost mid-batch is retried once, then counted against the commit', async () => {
+  const fake = installFake();
+  const { dir, commit } = repoWith({ 'probe.txt': 'ok\n' });
+  const h = makeHarness(noAgents, (c) => { c.security.gateBackend = 'devvm'; c.vm.command = fake.bin; });
+  try {
+    const { GateBackendUnavailableError: Unavailable } = await import('../src/engine/gate-backend.js');
+    const gates = [{ name: 'a', command: 'true', required: true }] as never;
+    const run = () => runGates(h.ctx, { projectId: 'p1', workItemId: null, scope: 'task', cwd: dir, commit, gates });
+    const other = repoWith({ 'x.txt': 'x\n' });
+    const runOther = () => runGates(h.ctx, { projectId: 'p1', workItemId: null, scope: 'task', cwd: other.dir, commit: other.commit, gates });
+    fake.setMode({ lostMidway: true });
+    await assert.rejects(run(), Unavailable, 'first drop: wait and retry');
+    h.clock.advance(60 * 60_000);
+    await assert.rejects(run(), Unavailable, 'a second drop with no healthy batch in between is still the host\'s');
+    h.clock.advance(60 * 60_000);
+    fake.setMode({}); await runOther(); // the host completes another batch: it is healthy
+    fake.setMode({ lostMidway: true }); h.clock.advance(60 * 60_000);
+    const s = await run();
+    assert.equal(s.results[0]!.status, 'error', 'repeated drop while the host is healthy: the commit\'s own error, no hold');
+    assert.match(s.results[0]!.excerpt, /lost 3 times/);
+    fake.setMode({}); h.clock.advance(60 * 60_000);
+    assert.equal((await run()).results[0]!.status, 'pass', 'a batch that returns results clears the record');
+    assert.equal(h.ctx.db.meta(`batchdrop:task:${commit}`), undefined);
+    // A lone commit that keeps crashing its VM is blamed after 4 drops even with no other batch in between.
+    const lone = repoWith({ 'lone.txt': 'x\n' });
+    const runLone = () => runGates(h.ctx, { projectId: 'p1', workItemId: null, scope: 'task', cwd: lone.dir, commit: lone.commit, gates });
+    fake.setMode({ lostMidway: true });
+    for (let i = 0; i < 3; i++) { h.clock.advance(60 * 60_000); await assert.rejects(runLone(), Unavailable, `drop ${i + 1}`); }
+    h.clock.advance(60 * 60_000);
+    assert.equal((await runLone()).results[0]!.status, 'error', 'fourth drop: the commit\'s own error');
+  } finally { h.cleanup(); }
+});

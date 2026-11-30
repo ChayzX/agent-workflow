@@ -61,6 +61,29 @@ export async function runGates(ctx: Ctx, opts: { projectId: string; workItemId: 
     const started = ctx.clock.now();
     ctx.events.emit('gates.step', `${opts.scope} gates on ${opts.commit.slice(0, 8)}: ${opts.gates.length} gate(s)${setup ? ' after setup' : ''} in one VM`, { projectId: opts.projectId });
     const b = await runVmBatch(ctx.cfg.vm.command!, prepared, timeouts, setupStep, ctx.cfg.security.gateNetwork, ctx.cfg.vm.gate);
+    // The commit's own code can crash its VM. A drop is blamed on the commit only when it repeats for the same scope
+    // and commit within 6 h while the host completed another batch in between (the host itself is fine); otherwise it
+    // is an outage (hold and retry). Any batch that returns results clears the record.
+    const dropKey = `batchdrop:${opts.scope}:${opts.commit}`;
+    if (b.lostMidway) {
+      const prev = json<{ n?: number; first?: number }>(ctx.db.meta(dropKey), {});
+      const now = ctx.clock.now();
+      const fresh = !prev.first || now - prev.first > 6 * 3600_000;
+      const okSince = Number(ctx.db.meta('batch_ok_at') ?? 0) > (prev.first ?? Infinity);
+      const n = fresh ? 1 : (prev.n ?? 1) + 1;
+      ctx.db.setMeta(dropKey, JSON.stringify({ n, first: fresh ? now : prev.first }));
+      // Four drops are the commit's even if no other batch ran meanwhile (one active commit must not hold forever).
+      if (n < 2 || (!okSince && n < 4)) {
+        const reason = 'gate batch: the VM connection was lost while the gates ran; retrying';
+        holdGates(ctx, reason);
+        throw new GateBackendUnavailableError(reason);
+      }
+      b.spawnError = `the VM connection was lost ${n} times while this commit's gates ran, while other batches completed (the commit may crash its VM, e.g. out of memory)`;
+    } else if (!b.unavailable) {
+      ctx.db.run('DELETE FROM meta WHERE key=?', dropKey);
+      // Only a batch that really ran in a VM shows the host is healthy (not a secret-scan block or a failed devvm call).
+      if (b.unpack !== null) ctx.db.setMeta('batch_ok_at', String(ctx.clock.now()));
+    }
     if (b.unavailable) {
       const reason = `gate batch: ${b.stderr.trim().split('\n').filter((l) => /devvm|ssh|unavailable/i.test(l)).slice(-2).join(' ') || 'devvm did not run the batch'}`;
       holdGates(ctx, reason);

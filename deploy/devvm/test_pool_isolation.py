@@ -245,7 +245,7 @@ class ControllerTunnel(unittest.TestCase):
         rc, *_ = self._batch([], spec, read_rc=255, raw=b"")
         self.assertEqual(rc, devvm.EX_UNAVAILABLE, "nothing read over a lost transport is an outage")
         rc, *_ = self._batch([("unpack.rc", b"0\n", ""), ("0.rc", b"0\n", "")], spec, transport=255)
-        self.assertEqual(rc, devvm.EX_UNAVAILABLE, "SSH dropped mid-batch: an outage, not gate errors")
+        self.assertEqual(rc, devvm.EX_LOST_MIDWAY, "SSH dropped after gate code ran: its own exit code")
         rc, *_ = self._batch([], spec, read_rc=255, raw=b"")
         self.assertEqual(rc, devvm.EX_UNAVAILABLE, "nothing read over a lost transport is an outage")
         rc, *_ = self._batch([("unpack.rc", b"0\n", "")], {"gates": [{"command": "true", "timeout_sec": "x"}]})
