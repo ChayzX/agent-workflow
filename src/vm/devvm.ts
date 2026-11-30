@@ -184,8 +184,7 @@ export async function runVmBatch(executable: string, prepared: PreparedSource, g
     const out = join(dir, 'out');
     writeFileSync(spec, JSON.stringify({ setup: setup?.command ?? null, setup_timeout_sec: setup?.timeoutSec ?? 900,
       gates: gates.map((g) => ({ command: g.command, timeout_sec: g.timeoutSec })) }), { mode: 0o600 });
-    const totalMs = gates.reduce((n, g) => n + g.timeoutSec * 1000, setup ? setup.timeoutSec * 1000 : 0);
-    const budgetMs = totalMs + VM_LIFECYCLE_ALLOWANCE_MS;
+    const budgetMs = batchBudgetMs(gates, setup);
     const args = ['gate-batch', '--spec', spec, '--out-dir', out, '--ttl-minutes', String(Math.max(5, Math.min(480, Math.ceil(budgetMs / 60_000) + 2)))];
     if (size?.cpus) args.push('--cpus', String(size.cpus));
     if (size?.ramMib) args.push('--ram-mib', String(size.ramMib));
@@ -194,13 +193,33 @@ export async function runVmBatch(executable: string, prepared: PreparedSource, g
     const r = await devvm(executable, args, { stdin: createReadStream(prepared.archive), timeoutMs: budgetMs });
     const read = (name: string): string | null => (existsSync(join(out, name)) ? readFileSync(join(out, name), 'utf8') : null);
     const rc = (name: string): number | null => { const v = read(name)?.trim(); return v !== undefined && v !== null && /^\d+$/.test(v) ? Number(v) : null; };
+    if (r.exitCode === 3) {
+      // devvm ran the batch but could not read back trustworthy results: every gate is an error, never a pass.
+      return { unavailable: false, spawnError: `the gate batch results could not be read back: ${(r.stderr || '').trim().split('\n').slice(-1)[0] ?? ''}`,
+        durationMs: Date.now() - started, unpack: null, setup: null, steps: gates.map(() => null), stderr: r.stderr };
+    }
     const unpack = rc('unpack.rc');
-    if (unpack === null) return { unavailable: !r.timedOut && !r.aborted, durationMs: Date.now() - started, unpack: null, setup: null, steps: gates.map(() => null), stderr: r.stderr };
-    // timeout(1) exits 124 when it had to stop the command.
-    const stepOf = (tag: string): BatchStepResult | null => { const c = rc(`${tag}.rc`); return c === null ? null : { exitCode: c, output: read(`${tag}.log`) ?? '', timedOut: c === 124 }; };
+    if (unpack === null) {
+      // Only "no VM" (75) or a lost SSH transport (255) is an outage; anything else is this batch's own error.
+      const outage = !r.timedOut && !r.aborted && (r.exitCode === EX_UNAVAILABLE || r.exitCode === EX_SSH);
+      const tail = (r.stderr || '').trim().split('\n').slice(-2).join(' ');
+      const spawnError = outage ? undefined : r.timedOut ? `the gate batch did not finish within ${Math.round(budgetMs / 60_000)} min`
+        : `devvm gate-batch exited ${r.exitCode ?? 'abnormally'}${tail ? `: ${tail}` : ''}`;
+      return { unavailable: outage, spawnError, durationMs: Date.now() - started, unpack: null, setup: null, steps: gates.map(() => null), stderr: r.stderr };
+    }
+    // timeout(1) exits 124 when it stopped the command, 137 when it had to KILL it after the grace period.
+    const stepOf = (tag: string): BatchStepResult | null => { const c = rc(`${tag}.rc`); return c === null ? null : { exitCode: c, output: read(`${tag}.log`) ?? '', timedOut: c === 124 || c === 137 }; };
     return { unavailable: false, durationMs: Date.now() - started, unpack, setup: setup ? stepOf('setup') : null, steps: gates.map((_, i) => stepOf(String(i))), stderr: r.stderr };
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
+
+/** Time a batch may take: every step's timeout and kill grace, the read-back, and the VM lifecycle. */
+export function batchBudgetMs(gates: Array<{ timeoutSec: number }>, setup: { timeoutSec: number } | null): number {
+  const steps = [...gates, ...(setup ? [setup] : [])];
+  return steps.reduce((n, g) => n + (g.timeoutSec + 15) * 1000, 0) + 300_000 + VM_LIFECYCLE_ALLOWANCE_MS;
+}
+/** The longest lease devvm grants (host ranges ttl_minutes); a longer batch runs one VM per gate instead. */
+export const BATCH_MAX_MS = 470 * 60_000;
 
 /** Whether the installed devvm has gate-batch (older copies must keep using one VM per gate). */
 export async function devvmSupportsBatch(executable: string): Promise<boolean> {

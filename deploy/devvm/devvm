@@ -13,6 +13,7 @@ import signal
 import socket
 import subprocess
 import tarfile
+import threading
 import sys
 import time
 import uuid
@@ -438,24 +439,30 @@ def gate_batch(spec_file, out_dir, cpus, ram_mib, disk_gib, ttl_minutes, network
         # bash explicitly: the steps read ${PIPESTATUS[0]}.
         transport = subprocess.run(guest_ssh(lease, quiet=True) + ["dev@localhost", "bash -c " + shlex.quote("".join(parts))],
                                    stdin=sys.stdin.buffer, check=False).returncode
-        # Read back as a stream with a byte cap: untrusted output can never fill the controller's memory.
+        # Read back as a stream with a byte cap and a deadline: untrusted output can never fill the controller's memory
+        # or hold it forever. Any read-back failure fails closed (exit 3: the gates count as errors, not passes).
         cap = (len(steps) + 3) * (LOG_CAP + 64 * 1024)
         reader = subprocess.Popen(guest_ssh(lease, quiet=True) + ["dev@localhost", f'tar -C "{status_dir}" -cf - .'],
                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        data, over = b"", False
+        timer = threading.Timer(300, reader.kill)
+        timer.start()
+        chunks, size, over = [], 0, False
         try:
             while True:
                 chunk = reader.stdout.read(65536)
                 if not chunk:
                     break
-                data += chunk
-                if len(data) > cap:
+                chunks.append(chunk)
+                size += len(chunk)
+                if size > cap:
                     over = True
                     break
         finally:
+            timer.cancel()
             reader.kill()
             reader.wait(timeout=30)
-        if reader.returncode == 255 and not data:
+        data = b"".join(chunks)
+        if not data and reader.returncode == 255:
             print(f"devvm: unavailable: could not read the batch results (transport exit {transport})", file=sys.stderr, flush=True)
             return EX_UNAVAILABLE
         out = Path(out_dir)
@@ -463,19 +470,33 @@ def gate_batch(spec_file, out_dir, cpus, ram_mib, disk_gib, ttl_minutes, network
         if over:
             print("devvm: the batch results exceeded the size cap", file=sys.stderr, flush=True)
             return 3
-        allowed = re.compile(r"(?:unpack|setup|\d+)\.(?:rc|log)")
+        # Only top-level status files (./N.rc, ./N.log, ...) are taken: no other path can shadow a result.
+        allowed = re.compile(r"(?:\./)?((?:unpack|setup|\d+)\.(?:rc|log))")
         try:
             with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
                 for member in archive.getmembers():
-                    name = Path(member.name).name
-                    if member.isfile() and allowed.fullmatch(name) and member.size <= LOG_CAP + 64 * 1024:
-                        (out / name).write_bytes(archive.extractfile(member).read())
+                    match = allowed.fullmatch(member.name)
+                    if member.isfile() and match and member.size <= LOG_CAP + 64 * 1024:
+                        (out / match[1]).write_bytes(archive.extractfile(member).read())
         except tarfile.TarError as exc:
             print(f"devvm: the batch results could not be read: {exc}", file=sys.stderr, flush=True)
             return 3
         if not (out / "unpack.rc").exists():
-            print("devvm: unavailable: the guest reported no batch status", file=sys.stderr, flush=True)
-            return EX_UNAVAILABLE
+            if not data:
+                print("devvm: unavailable: the guest reported no batch status", file=sys.stderr, flush=True)
+                return EX_UNAVAILABLE
+            print("devvm: the batch results are incomplete (no unpack status)", file=sys.stderr, flush=True)
+            return 3
+        # Every step the guest script must have reached has its status: otherwise fail closed.
+        expected = []
+        if (out / "unpack.rc").read_text().strip() == "0":
+            expected = ["setup.rc"] if setup else []
+            if not setup or (out / "setup.rc").exists() and (out / "setup.rc").read_text().strip() == "0":
+                expected += [f"{tag}.rc" for tag, _, _ in steps]
+        missing = [name for name in expected if not (out / name).exists()]
+        if missing:
+            print(f"devvm: the batch results are incomplete (missing {', '.join(missing[:3])})", file=sys.stderr, flush=True)
+            return 3
         return 0
     finally:
         try:

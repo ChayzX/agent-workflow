@@ -10,7 +10,7 @@ import { gateEnv, runSandboxed } from '../security/sandbox.js';
 import { scanTree } from '../security/secrets.js';
 import type { Ctx } from './ctx.js';
 import { assertGatesRunnable, gateBackendKind, GateBackendUnavailableError, gatesRanOk, holdGates } from './gate-backend.js';
-import { devvmSupportsBatch, prepareVmSource, runVmBatch, runVmCommand } from '../vm/devvm.js';
+import { BATCH_MAX_MS, batchBudgetMs, devvmSupportsBatch, prepareVmSource, runVmBatch, runVmCommand } from '../vm/devvm.js';
 import { json } from '../core/db.js';
 
 export interface GateResult { name: string; required: boolean; status: 'pass' | 'fail' | 'error'; exitCode: number | null; durationMs: number; excerpt: string; logPath: string; sandbox: string }
@@ -54,23 +54,27 @@ export async function runGates(ctx: Ctx, opts: { projectId: string; workItemId: 
   const setup = typeof settings.gateSetup === 'string' && settings.gateSetup.trim() ? settings.gateSetup.trim() : null;
   try {
 
-  if (prepared && opts.gates.length && await batchSupported(ctx.cfg.vm.command!)) {
+  const timeouts = opts.gates.map((g) => ({ command: g.command, timeoutSec: Math.max(1, Math.floor(Number(g.timeout_sec ?? 900)) || 900) }));
+  const setupStep = setup ? { command: setup, timeoutSec: 1800 } : null;
+  if (prepared && opts.gates.length && batchBudgetMs(timeouts, setupStep) <= BATCH_MAX_MS && await batchSupported(ctx.cfg.vm.command!)) {
     // One VM for all of this commit's gates (unpack and setup once), instead of one VM boot per gate.
     const started = ctx.clock.now();
     ctx.events.emit('gates.step', `${opts.scope} gates on ${opts.commit.slice(0, 8)}: ${opts.gates.length} gate(s)${setup ? ' after setup' : ''} in one VM`, { projectId: opts.projectId });
-    const b = await runVmBatch(ctx.cfg.vm.command!, prepared, opts.gates.map((g) => ({ command: g.command, timeoutSec: g.timeout_sec ?? 900 })),
-      setup ? { command: setup, timeoutSec: 1800 } : null, ctx.cfg.security.gateNetwork, ctx.cfg.vm.gate);
+    const b = await runVmBatch(ctx.cfg.vm.command!, prepared, timeouts, setupStep, ctx.cfg.security.gateNetwork, ctx.cfg.vm.gate);
     if (b.unavailable) {
       const reason = `gate batch: ${b.stderr.trim().split('\n').filter((l) => /devvm|ssh|unavailable/i.test(l)).slice(-2).join(' ') || 'devvm did not run the batch'}`;
       holdGates(ctx, reason);
       throw new GateBackendUnavailableError(reason);
     }
     if (setup && b.setup) writeFileSync(join(logDir, 'gate-setup.log'), redact(`$ ${setup}\n${b.setup.output}${b.setup.timedOut ? '\n[timed out]' : ''}`), { mode: 0o600 });
-    const why = b.spawnError ?? (b.unpack !== 0 ? `the VM could not unpack the source (exit ${b.unpack})`
-      : setup && b.setup && b.setup.exitCode !== 0 ? `setup \`${setup}\` ${b.setup.timedOut ? 'timed out' : `exited ${b.setup.exitCode}`} (see gate-setup.log): gate not run` : null);
+    const why = b.spawnError ?? (b.unpack !== 0 ? `the VM could not unpack the source (exit ${b.unpack})` : null);
+    // A failing setup (e.g. npm ci on a broken lockfile) is the commit's own failure, as on the per-gate path.
+    const setupFailed = !why && setup && b.setup && b.setup.exitCode !== 0
+      ? `setup \`${setup}\` ${b.setup.timedOut ? 'timed out' : `exited ${b.setup.exitCode}`} (see gate-setup.log): gate not run` : null;
     const per = Math.round(b.durationMs / opts.gates.length);
     opts.gates.forEach((g, i) => {
       const st = b.steps[i];
+      if (setupFailed) { record(g, { exitCode: b.setup!.exitCode, durationMs: 0, sandbox: 'devvm' }, 'fail', `$ ${g.command}\n${setupFailed}`, started); return; }
       if (!st || why) { record(g, { exitCode: null, durationMs: 0, sandbox: 'devvm' }, 'error', `$ ${g.command}\n[spawn error] ${why ?? 'the gate did not run'}`, started); return; }
       const out = `$ ${g.command}\n${st.output}${st.timedOut ? '\n[timed out]' : ''}`;
       record(g, { exitCode: st.exitCode, durationMs: per, sandbox: 'devvm' }, st.timedOut ? 'error' : st.exitCode === 0 ? 'pass' : 'fail', out, started);
@@ -79,7 +83,8 @@ export async function runGates(ctx: Ctx, opts: { projectId: string; workItemId: 
     const started = ctx.clock.now();
     ctx.events.emit('gates.step', `${opts.scope} gate ${g.name} started on ${opts.commit.slice(0, 8)}`, { projectId: opts.projectId });
     const timeoutMs = (g.timeout_sec ?? 900) * 1000;
-    const cmd = setup ? `${setup} && ${g.command}` : g.command; // one VM (or sandbox) per gate: setup runs in each
+    // One VM (or sandbox) per gate: setup runs in each. Braces keep a '#' or trailing '&' in setup from eating the gate.
+    const cmd = setup ? `{ ${setup}\n} && { ${g.command}\n}` : g.command;
     const r = prepared ? await runVmCommand(ctx.cfg.vm.command!, prepared, cmd, ctx.cfg.security.gateNetwork, timeoutMs, ctx.cfg.vm.gate)
       : await runSandboxed(
       ctx.cfg,
@@ -133,11 +138,12 @@ export function failedGateText(s: GateSummary): string {
   return s.results.filter((r) => r.status !== 'pass' && r.required).map((r) => `### Gate "${r.name}" ${r.status} (exit ${r.exitCode})\n\`\`\`\n${r.excerpt}\n\`\`\``).join('\n\n');
 }
 
-let batchCache: { exe: string; ok: boolean } | null = null;
+let batchCache: { exe: string; ok: boolean; at: number } | null = null;
 /** Tests only: forget the cached gate-batch capability (a test swaps the devvm copy). */
 export const batchSupportForTests = { reset(): void { batchCache = null; } };
 /** Whether the installed devvm has gate-batch (checked once per executable path; older copies keep one VM per gate). */
 async function batchSupported(exe: string): Promise<boolean> {
-  if (batchCache?.exe !== exe) batchCache = { exe, ok: await devvmSupportsBatch(exe).catch(() => false) };
+  // Re-checked every 10 minutes, so an upgraded or downgraded devvm is noticed without a restart.
+  if (batchCache?.exe !== exe || Date.now() - batchCache.at > 10 * 60_000) batchCache = { exe, ok: await devvmSupportsBatch(exe).catch(() => false), at: Date.now() };
   return batchCache.ok;
 }

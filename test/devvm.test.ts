@@ -420,8 +420,15 @@ test('devvm (#92): all gates of a commit run in ONE VM after a one-time setup; s
 
     project('exit 9');
     const f = await runGates(h.ctx, { projectId: 'p1', workItemId: null, scope: 'task', cwd: dir, commit, gates: gates as never });
-    assert.ok(f.results.filter((r) => r.name !== 'secret-scan').every((r) => r.status === 'error'), 'a failed setup makes every gate an error');
+    assert.ok(f.results.filter((r) => r.name !== 'secret-scan').every((r) => r.status === 'fail'), 'a failed setup fails every gate (the commit\'s own failure)');
     assert.match(f.results[0]!.excerpt, /setup `exit 9` exited 9/);
+
+    // A lost VM connection is an outage (wait, never run here); the gates are not recorded as results.
+    fake.setMode({ dropSsh: true });
+    const { GateBackendUnavailableError: Unavailable } = await import('../src/engine/gate-backend.js');
+    await assert.rejects(runGates(h.ctx, { projectId: 'p1', workItemId: null, scope: 'task', cwd: dir, commit, gates: gates as never }), Unavailable);
+    fake.setMode({});
+    h.clock.advance(60 * 60_000); // past the hold
 
     fake.setMode({ noBatch: true }); // an older devvm without gate-batch: one VM per gate, setup prefixed to each
     const { batchSupportForTests } = await import('../src/engine/gates.js');
@@ -430,5 +437,22 @@ test('devvm (#92): all gates of a commit run in ONE VM after a one-time setup; s
     const o = await runGates(h.ctx, { projectId: 'p1', workItemId: null, scope: 'task', cwd: dir, commit, gates: gates.slice(0, 1) as never });
     assert.equal(o.results[0]!.status, 'pass');
     assert.ok(fake.calls().some((c) => c[0] === 'gate'), 'fell back to per-gate VMs');
+    project('exit 4 # a comment must not swallow the gate');
+    const fs = await runGates(h.ctx, { projectId: 'p1', workItemId: null, scope: 'task', cwd: dir, commit, gates: gates.slice(0, 1) as never });
+    assert.equal(fs.results[0]!.status, 'fail', 'a failing setup fails the gate on the fallback path too');
+  } finally { h.cleanup(); }
+});
+
+test('devvm (#92): a commit with credentials is never exported; every batched gate is an error', async () => {
+  const fake = installFake();
+  const { dir, commit } = repoWith({ 'probe.txt': 'ok\n', '.env': 'SECRET=1\n' });
+  const h = makeHarness(noAgents, (c) => { c.security.gateBackend = 'devvm'; c.vm.command = fake.bin; });
+  try {
+    const s = await runGates(h.ctx, { projectId: 'p1', workItemId: null, scope: 'task', cwd: dir, commit, gates: [{ name: 'a', command: 'true', required: true }, { name: 'b', command: 'true', required: true }] as never });
+    const by = Object.fromEntries(s.results.map((r) => [r.name, r]));
+    assert.equal(by.a!.status, 'error'); assert.equal(by.b!.status, 'error');
+    assert.match(by.a!.excerpt, /Built-in secret scan found credentials/);
+    assert.equal(by['secret-scan']!.status, 'fail');
+    assert.equal(fake.gates().length, 0, 'nothing reached a VM');
   } finally { h.cleanup(); }
 });
