@@ -125,7 +125,8 @@ export class Workflow {
       let ready = true;
       let blockedBy: string | null = null;
       for (const k of deps) {
-        const dw = byKey.get(k);
+        // A decision key wins over a work item with the same key (older projects numbered defects D-…).
+        const dw = this.store.decisionByKey(p.id, k) ? undefined : byKey.get(k);
         if (dw) {
           if (dw.status === 'blocked' || dw.status === 'cancelled') { blockedBy = k; break; }
           if (!['merged', 'done'].includes(dw.status)) ready = false;
@@ -713,7 +714,8 @@ export class Workflow {
 
   // ---------------------------------------------------------------- defects
   createDefect(p: ProjectRow, d: { title: string; description: string; severity: string; paths: string[]; source: string; acceptance: string[]; requirementKeys?: string[]; role?: string }): WorkItemRow {
-    const key = this.store.nextKey(p.id, 'D');
+    // F- (fix), not D-: decisions own D- keys, and a defect sharing a decision's key would hijack dependencies on it.
+    const key = this.store.nextKey(p.id, 'F');
     const w = this.store.createWorkItem(p.id, {
       key, type: 'defect', title: d.title, description: `${d.description}\n\nSeverity: ${d.severity}. Source: ${d.source}.`, acceptance: d.acceptance.length ? d.acceptance : ['The defect is fixed and covered by a regression test'],
       requirement_keys: d.requirementKeys ?? [], depends_on: [], paths: d.paths, role: d.role ?? guessRole(d.paths), complexity: SEVERITY_RANK[d.severity as Severity] >= 3 ? 'high' : 'medium',

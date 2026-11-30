@@ -112,7 +112,8 @@ export class Escalation {
     const db = this.ctx.db;
     for (const a of db.all<{ id: string; action: string; reason: string; project_id: string | null; created_at: number }>("SELECT id, action, reason, project_id, created_at FROM approvals WHERE status='pending'"))
       this.open('approval', a.id, `approval ${a.action}: ${a.reason}`, { projectId: a.project_id, blocking: true, callEligible: true, openedAt: a.created_at });
-    for (const w of db.all<{ id: string; key: string; title: string; project_id: string; status_reason: string | null }>("SELECT id, key, title, project_id, status_reason FROM work_items WHERE status='blocked'"))
+    for (const w of db.all<{ id: string; key: string; title: string; project_id: string; status_reason: string | null }>("SELECT id, key, title, project_id, status_reason FROM work_items WHERE status='blocked' AND coalesce(status_reason,'') NOT LIKE 'dependency % is blocked or cancelled'"))
+      // Items blocked only behind another blocked item are not separate operator waits: the root block is the one wait.
       this.open('item_blocked', w.id, `${w.key} blocked: ${w.status_reason ?? w.title}`, { projectId: w.project_id, blocking: true, callEligible: true });
     for (const p of db.all<{ id: string; name: string; status: string; status_reason: string | null }>("SELECT id, name, status, status_reason FROM projects WHERE status IN ('blocked','completed','stopped','failed')")) {
       if (p.status === 'blocked') this.open('project_blocked', p.id, `project ${p.name} blocked: ${p.status_reason ?? ''}`, { projectId: p.id, blocking: true, callEligible: true });
