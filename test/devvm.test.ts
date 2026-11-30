@@ -480,5 +480,12 @@ test('devvm (#92): a VM connection lost mid-batch is retried once, then counted 
     fake.setMode({}); h.clock.advance(60 * 60_000);
     assert.equal((await run()).results[0]!.status, 'pass', 'a batch that returns results clears the record');
     assert.equal(h.ctx.db.meta(`batchdrop:task:${commit}`), undefined);
+    // A lone commit that keeps crashing its VM is blamed after 4 drops even with no other batch in between.
+    const lone = repoWith({ 'lone.txt': 'x\n' });
+    const runLone = () => runGates(h.ctx, { projectId: 'p1', workItemId: null, scope: 'task', cwd: lone.dir, commit: lone.commit, gates });
+    fake.setMode({ lostMidway: true });
+    for (let i = 0; i < 3; i++) { h.clock.advance(60 * 60_000); await assert.rejects(runLone(), Unavailable, `drop ${i + 1}`); }
+    h.clock.advance(60 * 60_000);
+    assert.equal((await runLone()).results[0]!.status, 'error', 'fourth drop: the commit\'s own error');
   } finally { h.cleanup(); }
 });

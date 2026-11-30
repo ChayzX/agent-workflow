@@ -72,7 +72,8 @@ export async function runGates(ctx: Ctx, opts: { projectId: string; workItemId: 
       const okSince = Number(ctx.db.meta('batch_ok_at') ?? 0) > (prev.first ?? Infinity);
       const n = fresh ? 1 : (prev.n ?? 1) + 1;
       ctx.db.setMeta(dropKey, JSON.stringify({ n, first: fresh ? now : prev.first }));
-      if (n < 2 || !okSince) {
+      // Four drops are the commit's even if no other batch ran meanwhile (one active commit must not hold forever).
+      if (n < 2 || (!okSince && n < 4)) {
         const reason = 'gate batch: the VM connection was lost while the gates ran; retrying';
         holdGates(ctx, reason);
         throw new GateBackendUnavailableError(reason);
@@ -80,7 +81,8 @@ export async function runGates(ctx: Ctx, opts: { projectId: string; workItemId: 
       b.spawnError = `the VM connection was lost ${n} times while this commit's gates ran, while other batches completed (the commit may crash its VM, e.g. out of memory)`;
     } else if (!b.unavailable) {
       ctx.db.run('DELETE FROM meta WHERE key=?', dropKey);
-      ctx.db.setMeta('batch_ok_at', String(ctx.clock.now()));
+      // Only a batch that really ran in a VM shows the host is healthy (not a secret-scan block or a failed devvm call).
+      if (b.unpack !== null) ctx.db.setMeta('batch_ok_at', String(ctx.clock.now()));
     }
     if (b.unavailable) {
       const reason = `gate batch: ${b.stderr.trim().split('\n').filter((l) => /devvm|ssh|unavailable/i.test(l)).slice(-2).join(' ') || 'devvm did not run the batch'}`;
