@@ -305,10 +305,14 @@ test('escalation: items blocked only behind a blocked item are not separate wait
     const root = mk('W-901'); const child = mk('W-902');
     store.transition(root.id, [root.status], 'blocked', {}, 'agent reported blocked: needs the operator');
     store.transition(child.id, [child.status], 'blocked', {}, 'dependency W-901 is blocked or cancelled');
+    // Behind a blocked decision (which has no wait of its own) the item still waits.
+    h.ctx.db.run("INSERT INTO decisions(id, project_id, key, title, problem, status, created_at, updated_at) VALUES ('dec_t', ?, 'D-777', 't', 'p', 'blocked', 0, 0)", p.id);
+    const viaDecision = mk('W-903');
+    store.transition(viaDecision.id, [viaDecision.status], 'blocked', {}, 'dependency D-777 is blocked or cancelled');
     await at(h, esc, chicago(12, 6));
-    assert.equal(h.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM waits WHERE kind='item_blocked'")!.n, 1, 'only the root block waits on the operator');
+    const waits = h.ctx.db.all<{ title: string }>("SELECT title FROM waits WHERE kind='item_blocked' ORDER BY title").map((r) => r.title.slice(0, 5));
+    assert.deepEqual(waits, ['W-901', 'W-903'], 'the root block and the decision-blocked item wait; the cascaded child does not');
     await at(h, esc, chicago(12, 12));
-    assert.equal(fake.messages.length, 1);
-    assert.doesNotMatch(fake.messages[0]!, /W-902/);
+    assert.doesNotMatch(fake.messages.join('\n'), /W-902/);
   } finally { h.cleanup(); }
 });

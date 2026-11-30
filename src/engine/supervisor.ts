@@ -477,8 +477,15 @@ export class Supervisor {
           ctx.queue.release(task.id, this.instanceId, { status: 'queued', cls: 'interrupted', message: e.message, countAttempt: false, notBefore: ctx.clock.now() + e.retryMs, ...(e.retryMs === 0 ? { clearSession: true } : {}) });
         } else if (e instanceof VmSecretError) {
           // Credentials in the workspace: nothing leaves this host. A task failure (bounded attempts), not an auth problem.
-          ctx.queue.updateInput(task.id, { resume_reason: e.message });
-          ctx.queue.release(task.id, this.instanceId, { status: 'queued', cls: 'task_failure', message: e.message, countAttempt: true, notBefore: ctx.clock.now() + 30_000 });
+          // Bounded: release() does not check max_attempts, so a workspace that keeps failing the scan would retry forever.
+          const cur = ctx.queue.get(task.id);
+          if (cur && cur.attempts >= cur.max_attempts) {
+            ctx.queue.fail(task.id, this.instanceId, 'dead', 'task_failure', e.message);
+            ctx.events.emit('task.dead', `${task.kind} exhausted ${cur.attempts} attempt(s): secret scan blocked the workspace`, { projectId: task.project_id, taskId: task.id, level: 'error' });
+          } else {
+            ctx.queue.updateInput(task.id, { resume_reason: e.message });
+            ctx.queue.release(task.id, this.instanceId, { status: 'queued', cls: 'task_failure', message: e.message, countAttempt: true, notBefore: ctx.clock.now() + 30_000 });
+          }
           ctx.events.emit('security.secret_export_blocked', `${task.kind} ${task.id}: ${e.message}`, { projectId: task.project_id, taskId: task.id, level: 'error' });
         } else if (e instanceof VmCredentialError) {
           ctx.capacity.recordFailure(route.provider, { cls: 'auth', message: e.message });
