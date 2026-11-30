@@ -341,6 +341,10 @@ test('capacity (operator verification): a usage limit without a reset time is co
   answer = { available: true, resetAt: null, windows: [{ window: 'primary_300m', status: 'allowed', utilization: 0 }] };
   await cap.tick(new Map([['codex', adapter]]));
   assert.equal(cap.get('codex').status, 'available', 'parsed limit cleared by a probe showing real capacity');
+  // The same text limit again soon after: not cleared early a second time (no flapping).
+  cap.recordFailure('codex', { cls: 'usage_limit', message: 'try again at 3:45 AM', resetAt: clock.now() + 6 * 3600_000, resetSource: 'parsed', limitKind: 'unknown' });
+  await cap.tick(new Map([['codex', adapter]]));
+  assert.equal(cap.get('codex').status, 'exhausted', 'a recurring text limit waits for its reset');
   db.close();
 });
 

@@ -175,7 +175,9 @@ export class CapacityManager {
       backoff_level: level, failures: s.failures + 1, consecutive_failures: s.consecutive_failures + 1, next_probe_at: resetAt,
       // parsedLimit: the limit came from free text (agent output, logs), not a provider signal; a probe that shows real
       // windows with capacity may clear it early.
-      details: JSON.stringify({ ...json<Record<string, unknown>>(s.details, {}), probeSoon, parsedLimit: !!f.resetAt && f.resetSource === 'parsed' }),
+      // Not again within 30 min of a probe clearing one: a limit the windows do not show must not flap.
+      details: JSON.stringify({ ...json<Record<string, unknown>>(s.details, {}), probeSoon,
+        parsedLimit: f.resetSource !== 'provider' && now - Number(json<{ parsedClearedAt?: number }>(s.details, {}).parsedClearedAt ?? 0) > 30 * 60_000 }),
     }, `usage limit (${f.limitKind ?? 'unknown'})`);
   }
 
@@ -221,6 +223,7 @@ export class CapacityManager {
             continue;
           }
           if (p?.windows.length) this.db.run('UPDATE provider_state SET windows=? WHERE provider=?', JSON.stringify(mergeWindows(json(s.windows, {}), p.windows)), id);
+          if (early && parsedCleared) this.db.run('UPDATE provider_state SET details=? WHERE provider=?', JSON.stringify({ ...json(s.details, {}), probeSoon: false, parsedLimit: false, parsedClearedAt: now }), id);
           this.set(id, { status: p?.available ? 'available' : 'recovering', next_probe_at: null }, p?.available ? 'probe confirmed capacity' : 'reset time passed');
         } else {
           this.set(id, { status: 'recovering', next_probe_at: null }, 'reset time passed; canary task allowed');
