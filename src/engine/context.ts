@@ -91,7 +91,7 @@ export function buildPrompt(i: PromptInput): BuiltPrompt {
       s.push({ title: 'Acceptance criteria (must all be met and tested)', priority: 0, body: list(json<string[]>(wi!.acceptance, [])) });
       s.push({ title: 'Linked requirements', priority: 2, body: reqText(store, project.id, wi!) });
       s.push({ title: 'Relevant paths', priority: 2, body: list(json<string[]>(wi!.paths, [])) });
-      s.push({ title: 'Quality gates the supervisor will run', priority: 1, body: list(store.settings(project).gates.map((g) => `${g.name}: \`${g.command}\`${g.required ? ' (required)' : ''}`)) });
+      s.push({ title: 'Quality gates the supervisor will run', priority: 1, body: `${list(store.settings(project).gates.map((g) => `${g.name}: \`${g.command}\`${g.required ? ' (required)' : ' (optional)'}`))}\nOnly required gates decide whether work passes. An optional gate that fails (for example browser e2e before any UI exists) never blocks a merge: do not report it as a blocker or change code just to satisfy it.` });
       if (input.guidance) s.push({ title: 'Guidance from investigation', priority: 1, body: String(input.guidance) });
       if (task.kind === 'remediate') s.push({ title: 'What must be fixed', priority: 0, body: i.extra.remediation ?? '' });
       s.push({ title: 'Instructions', priority: 1, body: list([

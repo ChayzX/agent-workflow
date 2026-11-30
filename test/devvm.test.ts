@@ -390,3 +390,45 @@ test('review#65 N1/N4: the status lives outside the gate user\'s reach; setup fa
     await assert.rejects(runGates(h.ctx, { projectId: 'p1', workItemId: null, scope: 'task', cwd: dir, commit, gates: [{ name: 't', command: 'true', required: true }] as never }), /outdated/);
   } finally { h.cleanup(); }
 });
+
+test('devvm (#92): all gates of a commit run in ONE VM after a one-time setup; setup failure and timeouts are errors; older devvm falls back', async () => {
+  const fake = installFake();
+  const { dir, commit } = repoWith({ 'probe.txt': 'probe-ok\n' });
+  const h = makeHarness(noAgents, (c) => { c.security.gateBackend = 'devvm'; c.vm.command = fake.bin; });
+  const lines = (f: string) => (existsSync(join(fake.home, 'fake', f)) ? readFileSync(join(fake.home, 'fake', f), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+  const project = (setup: string | null) => {
+    h.ctx.db.run('DELETE FROM projects WHERE id=?', 'p1');
+    h.ctx.db.run("INSERT INTO projects(id, name, goal_text, goal_sha256, status, repo_mode, repo_source, workspace_dir, settings, created_at, updated_at) VALUES ('p1', 'demo', 'g', 'x', 'active', 'local', 'new', '/tmp/x', ?, 0, 0)",
+      JSON.stringify(setup ? { gateSetup: setup } : {}));
+  };
+  const gates = [
+    { name: 'needs-setup', command: 'test -f .setup-ran && test "$(cat probe.txt)" = probe-ok', required: true },
+    { name: 'exit3', command: 'exit 3', required: true },
+    { name: 'optional-slow', command: 'sleep 5', required: false, timeout_sec: 1 },
+  ];
+  try {
+    project('touch .setup-ran');
+    const s = await runGates(h.ctx, { projectId: 'p1', workItemId: null, scope: 'task', cwd: dir, commit, gates: gates as never });
+    const by = Object.fromEntries(s.results.map((r) => [r.name, r]));
+    assert.equal(by['needs-setup']!.status, 'pass', 'setup ran once, before the gates, in the same VM');
+    assert.equal(by.exit3!.status, 'fail'); assert.equal(by.exit3!.exitCode, 3);
+    assert.equal(by['optional-slow']!.status, 'error', 'a timeout is an error, not a pass');
+    assert.equal(s.passed, false);
+    assert.equal(lines('batches.jsonl').length, 1, 'one VM (batch) for the whole commit');
+    assert.equal(fake.gates().length, 3);
+    assert.ok(!fake.calls().some((c) => c[0] === 'gate'), 'no per-gate VMs');
+
+    project('exit 9');
+    const f = await runGates(h.ctx, { projectId: 'p1', workItemId: null, scope: 'task', cwd: dir, commit, gates: gates as never });
+    assert.ok(f.results.filter((r) => r.name !== 'secret-scan').every((r) => r.status === 'error'), 'a failed setup makes every gate an error');
+    assert.match(f.results[0]!.excerpt, /setup `exit 9` exited 9/);
+
+    fake.setMode({ noBatch: true }); // an older devvm without gate-batch: one VM per gate, setup prefixed to each
+    const { batchSupportForTests } = await import('../src/engine/gates.js');
+    batchSupportForTests.reset();
+    project('touch .setup-ran');
+    const o = await runGates(h.ctx, { projectId: 'p1', workItemId: null, scope: 'task', cwd: dir, commit, gates: gates.slice(0, 1) as never });
+    assert.equal(o.results[0]!.status, 'pass');
+    assert.ok(fake.calls().some((c) => c[0] === 'gate'), 'fell back to per-gate VMs');
+  } finally { h.cleanup(); }
+});

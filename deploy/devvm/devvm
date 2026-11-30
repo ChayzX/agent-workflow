@@ -3,6 +3,7 @@
 
 import argparse
 import fcntl
+import io
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import shlex
 import signal
 import socket
 import subprocess
+import tarfile
 import sys
 import time
 import uuid
@@ -379,6 +381,71 @@ def gate(command, cpus, ram_mib, disk_gib, ttl_minutes, network, status_file=Non
             print(f"Lease {value} cleanup will be retried by the host reaper: {exc}", file=sys.stderr)
 
 
+def gate_batch(spec_file, out_dir, cpus, ram_mib, disk_gib, ttl_minutes, network):
+    """Run all of one commit's gates in ONE fresh VM: unpack the archive (stdin) once, run an optional setup command
+    once, then each gate in order, each under its own timeout. Per-step exit codes and logs are written by `dev` into a
+    0700 directory that the untrusted `devgate` user cannot write, then copied to out_dir (<i>.rc, <i>.log,
+    setup.rc/.log, unpack.rc). Exit 75 means the VM could not run the batch (an outage, not a gate result).
+    """
+    spec = json.loads(Path(spec_file).read_text())
+    gates = spec.get("gates") or []
+    if not gates or not all(isinstance(g.get("command"), str) and int(g.get("timeout_sec", 900)) > 0 for g in gates):
+        print("devvm: gate-batch needs a non-empty gates list with commands", file=sys.stderr)
+        return 2
+    value = uuid.uuid4().hex
+    try:
+        try:
+            lease = provision(value, cpus, ram_mib, disk_gib, ttl_minutes)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            print(f"devvm: unavailable: {exc}", file=sys.stderr, flush=True)
+            return EX_UNAVAILABLE
+        namespace = (f"env HTTPS_PROXY={GUEST_PROXY} HTTP_PROXY={GUEST_PROXY} https_proxy={GUEST_PROXY} http_proxy={GUEST_PROXY} "
+                     if network else "unshare --net --pid --fork --mount-proc ")
+        directory = f"/tmp/agent-gate.{value}"
+        status_dir = f"$HOME/.gate-status-{value}"
+
+        def step(tag, command, timeout_sec):
+            # Output and status are redirected by dev's shell: devgate can neither forge nor delete them.
+            return (f"sudo {namespace}runuser -u devgate -- env -C \"$directory\" CI=true "
+                    f"timeout --kill-after=15 {int(timeout_sec)} /bin/bash -c {shlex.quote(command)} "
+                    f'> "$status/{tag}.log" 2>&1; printf "%s\\n" "$?" > "$status/{tag}.rc"')
+        parts = [f'set -u; status="{status_dir}"; directory={directory}; mkdir -m 700 "$status"; ',
+                 'if mkdir -m 700 "$directory" && tar --no-same-owner --no-same-permissions -xf - -C "$directory" '
+                 '&& sudo chown -hR devgate:devgate "$directory"; then echo 0 > "$status/unpack.rc"; '
+                 'else printf "%s\\n" "$?" > "$status/unpack.rc"; exit 0; fi; ']
+        if spec.get("setup"):
+            parts.append(step("setup", spec["setup"], int(spec.get("setup_timeout_sec", 900))) + "; ")
+            parts.append('if [ "$(cat "$status/setup.rc")" != 0 ]; then exit 0; fi; ')
+        for i, g in enumerate(gates):
+            parts.append(step(str(i), g["command"], int(g.get("timeout_sec", 900))) + "; ")
+        parts.append("exit 0")
+        transport = subprocess.run(guest_ssh(lease, quiet=True) + ["dev@localhost", "".join(parts)],
+                                   stdin=sys.stdin.buffer, check=False).returncode
+        packed = subprocess.run(guest_ssh(lease, quiet=True) + ["dev@localhost", f'tar -C "{status_dir}" -cf - .'],
+                                stdin=subprocess.DEVNULL, capture_output=True, check=False, timeout=300)
+        if packed.returncode:
+            print(f"devvm: unavailable: could not read the batch results (transport exit {transport}, "
+                  f"read exit {packed.returncode})", file=sys.stderr, flush=True)
+            return EX_UNAVAILABLE
+        out = Path(out_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        allowed = re.compile(r"(?:unpack|setup|\d+)\.(?:rc|log)")
+        with tarfile.open(fileobj=io.BytesIO(packed.stdout)) as archive:
+            for member in archive.getmembers():
+                name = Path(member.name).name
+                if member.isfile() and allowed.fullmatch(name) and member.size <= 64 * 1024 * 1024:
+                    (out / name).write_bytes(archive.extractfile(member).read())
+        if not (out / "unpack.rc").exists():
+            print("devvm: unavailable: the guest reported no batch status", file=sys.stderr, flush=True)
+            return EX_UNAVAILABLE
+        return 0
+    finally:
+        try:
+            destroy(value, wake=False)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            print(f"Lease {value} cleanup will be retried by the host reaper: {exc}", file=sys.stderr)
+
+
 def image_build():
     """Build a new base image in a builder VM (toolchains + agent CLIs, no secrets) and make it current.
 
@@ -441,6 +508,11 @@ def main():
     remote_gate.add_argument("--status-file", type=Path)
     size_options(remote_gate, ttl=30)
     remote_gate.add_argument("command")
+    batch = commands.add_parser("gate-batch")
+    batch.add_argument("--network", action="store_true")
+    batch.add_argument("--spec", type=Path, required=True)
+    batch.add_argument("--out-dir", type=Path, required=True)
+    size_options(batch, ttl=60)
     for operation in ("status", "destroy"):
         commands.add_parser(operation).add_argument("id", type=identifier)
     commands.add_parser("image-build")
@@ -455,6 +527,8 @@ def main():
     ssh.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     operation = args.operation
+    if operation == "gate-batch":
+        return gate_batch(args.spec, args.out_dir, args.cpus, args.ram_mib, args.disk_gib, args.ttl_minutes, args.network)
     if operation == "gate":
         return gate(args.command, args.cpus, args.ram_mib, args.disk_gib, args.ttl_minutes, args.network, args.status_file)
     if operation == "ssh":

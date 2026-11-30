@@ -180,6 +180,44 @@ class ControllerTunnel(unittest.TestCase):
             devvm.image_build()
         self.assertIn("PROXY=http://127.0.0.1:3128", seen["argv"][-1])
 
+    def test_gate_batch_runs_all_gates_in_one_vm_and_reads_back_only_status_files(self):
+        import io as _io, tarfile as _tar
+        buf = _io.BytesIO()
+        with _tar.open(fileobj=buf, mode="w") as t:
+            for name, data in (("unpack.rc", b"0\n"), ("setup.rc", b"0\n"), ("0.rc", b"0\n"), ("0.log", b"ok\n"),
+                               ("1.rc", b"124\n"), ("../escape.rc", b"x"), ("other.txt", b"x")):
+                info = _tar.TarInfo(name); info.size = len(data); t.addfile(info, _io.BytesIO(data))
+        calls = []
+
+        def run(argv, **kwargs):
+            calls.append(argv)
+            return subprocess.CompletedProcess(argv, 0, stdout=buf.getvalue() if len(calls) == 2 else b"")
+        with tempfile.TemporaryDirectory() as d:
+            spec = Path(d) / "spec.json"
+            spec.write_text(json.dumps({"setup": "npm ci", "gates": [{"command": "npm run lint", "timeout_sec": 60},
+                                                                     {"command": "sleep 9", "timeout_sec": 1}]}))
+            out = Path(d) / "out"
+            with mock.patch.object(devvm, "provision", lambda *a, **k: LEASE), \
+                    mock.patch.object(devvm, "destroy", lambda *a, **k: None), \
+                    mock.patch.object(devvm.subprocess, "run", run):
+                self.assertEqual(devvm.gate_batch(spec, out, 2, 2048, 12, 30, network=True), 0)
+            script = calls[0][-1]
+            self.assertEqual(script.count("runuser -u devgate"), 3, "setup plus two gates, all as devgate")
+            self.assertIn("timeout --kill-after=15 1 /bin/bash -c 'sleep 9'", script)
+            self.assertIn('if [ "$(cat "$status/setup.rc")" != 0 ]; then exit 0; fi', script, "gates skipped after a failed setup")
+            self.assertIn("HTTPS_PROXY=http://127.0.0.1:3128", script)
+            self.assertEqual(sorted(p.name for p in out.iterdir()), ["0.log", "0.rc", "1.rc", "setup.rc", "unpack.rc"],
+                             "only status and log files are copied back; nothing escapes out_dir")
+            self.assertFalse((Path(d) / "escape.rc").exists())
+
+    def test_gate_batch_without_status_is_unavailable(self):
+        with tempfile.TemporaryDirectory() as d:
+            spec = Path(d) / "spec.json"
+            spec.write_text(json.dumps({"gates": [{"command": "true"}]}))
+            with mock.patch.object(devvm, "provision", lambda *a, **k: LEASE), \
+                    mock.patch.object(devvm, "destroy", lambda *a, **k: None), \
+                    mock.patch.object(devvm.subprocess, "run", lambda argv, **k: subprocess.CompletedProcess(argv, 255, stdout=b"")):
+                self.assertEqual(devvm.gate_batch(spec, Path(d) / "out", 2, 2048, 12, 30, network=False), devvm.EX_UNAVAILABLE)
 
 if __name__ == "__main__":
     unittest.main()

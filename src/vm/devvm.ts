@@ -1,6 +1,6 @@
 // Client for the trusted `devvm` executable (deploy/devvm/) that runs work in throwaway Debian VMs on the
 // gaming PC. The control plane (Chasebot) only ships sources in and results out; commands never run here.
-import { accessSync, constants, createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { accessSync, constants, createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import type { Readable } from 'node:stream';
@@ -158,6 +158,54 @@ export async function runVmCommand(executable: string, prepared: PreparedSource,
     // No status: the command never ran to completion in a VM (outage), unless we timed out waiting for it.
     return { ...r, unavailable: !r.timedOut && !r.aborted, sandbox };
   } finally { rmSync(statusDir, { recursive: true, force: true }); }
+}
+
+export interface BatchStepResult { exitCode: number | null; output: string; timedOut: boolean }
+export interface BatchResult {
+  unavailable: boolean; durationMs: number; spawnError?: string;
+  unpack: number | null; setup: BatchStepResult | null; steps: Array<BatchStepResult | null>; stderr: string;
+}
+
+/**
+ * All of one commit's gates in ONE fresh VM (devvm gate-batch): unpack once, optional setup once, then each gate under
+ * its own timeout. A step that never ran (setup failed, unpack failed) is null. `unavailable` means the batch did not
+ * run in a VM at all (an outage: wait and retry, never run here).
+ */
+export async function runVmBatch(executable: string, prepared: PreparedSource, gates: Array<{ command: string; timeoutSec: number }>,
+  setup: { command: string; timeoutSec: number } | null, network: boolean, size?: { cpus?: number; ramMib?: number; diskGib?: number }): Promise<BatchResult> {
+  const started = Date.now();
+  if (prepared.hits.length) {
+    return { unavailable: false, durationMs: 0, unpack: null, setup: null, steps: gates.map(() => null), stderr: '',
+      spawnError: `Built-in secret scan found credentials (${prepared.hits.slice(0, 5).map((h) => `${h.path}:${h.line} ${h.rule}`).join('; ')}). Nothing was exported to the VM.` };
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'orch-devvm-batch-'));
+  try {
+    const spec = join(dir, 'spec.json');
+    const out = join(dir, 'out');
+    writeFileSync(spec, JSON.stringify({ setup: setup?.command ?? null, setup_timeout_sec: setup?.timeoutSec ?? 900,
+      gates: gates.map((g) => ({ command: g.command, timeout_sec: g.timeoutSec })) }), { mode: 0o600 });
+    const totalMs = gates.reduce((n, g) => n + g.timeoutSec * 1000, setup ? setup.timeoutSec * 1000 : 0);
+    const budgetMs = totalMs + VM_LIFECYCLE_ALLOWANCE_MS;
+    const args = ['gate-batch', '--spec', spec, '--out-dir', out, '--ttl-minutes', String(Math.max(5, Math.min(480, Math.ceil(budgetMs / 60_000) + 2)))];
+    if (size?.cpus) args.push('--cpus', String(size.cpus));
+    if (size?.ramMib) args.push('--ram-mib', String(size.ramMib));
+    if (size?.diskGib) args.push('--disk-gib', String(size.diskGib));
+    if (network) args.push('--network');
+    const r = await devvm(executable, args, { stdin: createReadStream(prepared.archive), timeoutMs: budgetMs });
+    const read = (name: string): string | null => (existsSync(join(out, name)) ? readFileSync(join(out, name), 'utf8') : null);
+    const rc = (name: string): number | null => { const v = read(name)?.trim(); return v !== undefined && v !== null && /^\d+$/.test(v) ? Number(v) : null; };
+    const unpack = rc('unpack.rc');
+    if (unpack === null) return { unavailable: !r.timedOut && !r.aborted, durationMs: Date.now() - started, unpack: null, setup: null, steps: gates.map(() => null), stderr: r.stderr };
+    // timeout(1) exits 124 when it had to stop the command.
+    const stepOf = (tag: string): BatchStepResult | null => { const c = rc(`${tag}.rc`); return c === null ? null : { exitCode: c, output: read(`${tag}.log`) ?? '', timedOut: c === 124 }; };
+    return { unavailable: false, durationMs: Date.now() - started, unpack, setup: setup ? stepOf('setup') : null, steps: gates.map((_, i) => stepOf(String(i))), stderr: r.stderr };
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+/** Whether the installed devvm has gate-batch (older copies must keep using one VM per gate). */
+export async function devvmSupportsBatch(executable: string): Promise<boolean> {
+  const r = await devvm(executable, ['gate-batch', '--help'], { timeoutMs: 20_000 });
+  return r.exitCode === 0 && r.stdout.includes('--spec');
 }
 
 /** The installed devvm must support the out-of-band status (an older copy would make every gate wait forever). */
