@@ -83,6 +83,7 @@ export interface Config {
     backend: 'none' | 'fake' | 'agentring';
     timezone: string; quietStart: string; quietEnd: string; callNotBefore: string;
     messageAfterMin: number; callAfterMin: number; minCallGapMin: number;
+    backendMessageAfterMin: number; // VM-host outages message only after lasting this long (they usually self-heal)
     messagesPerDay: number; messageSoftCapPct: number;
     callMinutesPerMonth: number; callReserveMin: number; maxCallSeconds: number; callRoundSec: number;
   };
@@ -162,7 +163,7 @@ export function defaultConfig(home = defaultHome()): Config {
     },
     notify: {
       backend: 'none', timezone: 'America/Chicago', quietStart: '23:00', quietEnd: '07:00', callNotBefore: '07:15',
-      messageAfterMin: 5, callAfterMin: 15, minCallGapMin: 15, messagesPerDay: 100, messageSoftCapPct: 80,
+      messageAfterMin: 5, backendMessageAfterMin: 30, callAfterMin: 15, minCallGapMin: 15, messagesPerDay: 100, messageSoftCapPct: 80,
       callMinutesPerMonth: 10, callReserveMin: 2, maxCallSeconds: 45, callRoundSec: 60,
     },
     dashboard: { host: '127.0.0.1', port: 7420, tokenHash: null, sessionHours: 12 },
@@ -245,7 +246,7 @@ export function validateConfig(cfg: Config): void {
   if (!['none', 'fake', 'agentring'].includes(n.backend)) errs.push('notify.backend must be "none", "agentring" (or "fake" for tests)');
   try { new Intl.DateTimeFormat('en-US', { timeZone: n.timezone }); } catch { errs.push(`notify.timezone ${n.timezone} is not a valid IANA time zone`); }
   for (const k of ['quietStart', 'quietEnd', 'callNotBefore'] as const) if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(n[k])) errs.push(`notify.${k} must be HH:MM`);
-  for (const k of ['messageAfterMin', 'callAfterMin', 'messagesPerDay', 'callMinutesPerMonth', 'maxCallSeconds', 'callRoundSec'] as const) pos(n[k], `notify.${k}`);
+  for (const k of ['messageAfterMin', 'backendMessageAfterMin', 'callAfterMin', 'messagesPerDay', 'callMinutesPerMonth', 'maxCallSeconds', 'callRoundSec'] as const) pos(n[k], `notify.${k}`);
   if (n.callAfterMin < n.messageAfterMin) errs.push('notify.callAfterMin must be >= notify.messageAfterMin');
   if (!(n.messageSoftCapPct > 0 && n.messageSoftCapPct <= 100)) errs.push('notify.messageSoftCapPct must be in 1..100');
   if (n.callReserveMin < 0 || n.minCallGapMin < 0) errs.push('notify.callReserveMin and notify.minCallGapMin must be >= 0');

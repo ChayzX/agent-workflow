@@ -95,6 +95,22 @@ test('escalation: an ack stops escalation for that wait only; batching puts simu
   } finally { h.cleanup(); }
 });
 
+test('live finding: a flapping VM-host outage (slow boots) pages only once it lasts backendMessageAfterMin', async () => {
+  const { h, fake, esc } = setup(chicago(9));
+  try {
+    h.ctx.events.emit('gates.backend_unavailable', 'quality gates are waiting for the VM backend: Guest did not finish cloud-init before the SSH deadline', { level: 'warn' });
+    await at(h, esc, chicago(9, 0)); await at(h, esc, chicago(9, 10));
+    assert.equal(fake.messages.length, 0, 'not after the normal 5 minutes');
+    h.ctx.events.emit('gates.backend_available', 'back', { level: 'info' }); // healed by itself
+    await at(h, esc, chicago(9, 12));
+    h.ctx.events.emit('gates.backend_unavailable', 'quality gates are waiting for the VM backend: Guest did not finish cloud-init before the SSH deadline', { level: 'warn' });
+    await at(h, esc, chicago(9, 13)); await at(h, esc, chicago(9, 30));
+    assert.equal(fake.messages.length, 0, 'a new short outage is not a page either');
+    await at(h, esc, chicago(9, 44));
+    assert.equal(fake.messages.length, 1, 'an outage lasting 30 minutes is reported');
+  } finally { h.cleanup(); }
+});
+
 test('live finding: a full VM host (memory, slot, VM count) waits but never pages the operator; real outages still do', async () => {
   const { h, fake, esc } = setup(chicago(9));
   try {
@@ -129,7 +145,10 @@ test('escalation: informational waits (project completed) get a message, never a
     await at(h, esc, chicago(9, 6));
     assert.equal(fake.messages.length, 1);
     assert.match(fake.messages[0]!, /project demo completed/);
-    assert.match(fake.messages[0]!, /agent VMs unavailable/);
+    assert.doesNotMatch(fake.messages[0]!, /agent VMs unavailable/, 'a backend outage waits backendMessageAfterMin');
+    await at(h, esc, chicago(9, 31));
+    assert.equal(fake.messages.length, 2);
+    assert.match(fake.messages[1]!, /agent VMs unavailable/);
     await at(h, esc, chicago(10, 0));
     assert.equal(fake.calls.length, 0, 'neither is call-eligible');
     h.ctx.events.emit('vm.available', 'back', { level: 'info' });
