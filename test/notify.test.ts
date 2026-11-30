@@ -4,7 +4,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Escalation, FakeNotifier } from '../src/notify/escalation.js';
-import { makeHarness, type Harness } from './support/harness.js';
+import { makeHarness, newDemoProject, type Harness } from './support/harness.js';
+import { Store } from '../src/engine/store.js';
 import type { SimBehaviour } from '../src/providers/simulated.js';
 
 const none: SimBehaviour = () => ({ ok: false, failure: { cls: 'unknown', message: 'no agents' } }) as never;
@@ -292,5 +293,26 @@ test('review#67 r2: a call paused for quota is placed after the month rolls over
     h.ctx.cfg.notify.callMinutesPerMonth = 10;
     await at(h, esc, chicago(9, 0, 1, 12));
     assert.equal(fake.calls.length, 1, 'called in the new month');
+  } finally { h.cleanup(); }
+});
+
+test('escalation: items blocked only behind a blocked item are not separate waits', async () => {
+  const { h, fake, esc } = setup(chicago(12));
+  try {
+    const p = newDemoProject(h, '# Goal\nBuild a small command-line tool that prints a greeting. It must have tests and a README describing usage.');
+    const store = new Store(h.ctx.db, h.ctx.clock);
+    const mk = (key: string) => store.createWorkItem(p.id, { key, type: 'feature', title: key, description: 'd', acceptance: ['a'], requirement_keys: [], depends_on: [], paths: [], role: 'backend_engineer', complexity: 'low', priority: 1, milestone: null, source: 'test' });
+    const root = mk('W-901'); const child = mk('W-902');
+    store.transition(root.id, [root.status], 'blocked', {}, 'agent reported blocked: needs the operator');
+    store.transition(child.id, [child.status], 'blocked', {}, 'dependency W-901 is blocked or cancelled');
+    // Behind a blocked decision (which has no wait of its own) the item still waits.
+    h.ctx.db.run("INSERT INTO decisions(id, project_id, key, title, problem, status, created_at, updated_at) VALUES ('dec_t', ?, 'D-777', 't', 'p', 'blocked', 0, 0)", p.id);
+    const viaDecision = mk('W-903');
+    store.transition(viaDecision.id, [viaDecision.status], 'blocked', {}, 'dependency D-777 is blocked or cancelled');
+    await at(h, esc, chicago(12, 6));
+    const waits = h.ctx.db.all<{ title: string }>("SELECT title FROM waits WHERE kind='item_blocked' ORDER BY title").map((r) => r.title.slice(0, 5));
+    assert.deepEqual(waits, ['W-901', 'W-903'], 'the root block and the decision-blocked item wait; the cascaded child does not');
+    await at(h, esc, chicago(12, 12));
+    assert.doesNotMatch(fake.messages.join('\n'), /W-902/);
   } finally { h.cleanup(); }
 });

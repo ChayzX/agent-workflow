@@ -125,7 +125,8 @@ export class Workflow {
       let ready = true;
       let blockedBy: string | null = null;
       for (const k of deps) {
-        const dw = byKey.get(k);
+        // A decision key wins over a work item with the same key (older projects numbered defects D-…).
+        const dw = this.store.decisionByKey(p.id, k) ? undefined : byKey.get(k);
         if (dw) {
           if (dw.status === 'blocked' || dw.status === 'cancelled') { blockedBy = k; break; }
           if (!['merged', 'done'].includes(dw.status)) ready = false;
@@ -218,6 +219,11 @@ export class Workflow {
   unblock(p: ProjectRow, key: string, note: string, by: string): string {
     const w = this.store.workItemByKey(p.id, key);
     if (!w) return this.store.decisionByKey(p.id, key) ? this.reopenDecision(p, key, note, by) : `no work item or decision ${key}`;
+    // Legacy projects numbered defects D-…: a key that is also a decision acts on the work item, and says so.
+    if (this.store.decisionByKey(p.id, key)) {
+      const r = w.status === 'blocked' ? null : `${key} (work item) is ${w.status}, not blocked`;
+      if (r) return `${r}; ${key} is also a decision (${this.store.decisionByKey(p.id, key)!.status}); dependencies use the decision`;
+    }
     if (w.status !== 'blocked') return `${key} is ${w.status}, not blocked`;
     const verified = !!w.head_commit && w.reviewed_commit === w.head_commit && w.gated_commit === w.head_commit;
     const target = verified ? 'merge_ready' : 'backlog';
@@ -279,7 +285,7 @@ export class Workflow {
   /** Operator descoping (local equivalent of closing an issue as "not planned"): authorized, recorded, audited. */
   cancelItem(p: ProjectRow, key: string, note: string, by: string): string {
     const w = this.store.workItemByKey(p.id, key);
-    if (!w) return `no work item ${key}`;
+    if (!w) return this.store.decisionByKey(p.id, key) ? `${key} is a decision, not a work item; decisions cannot be cancelled` : `no work item ${key}`;
     // Once integration has started the work may already be on the default branch: descoping it then would be a lie.
     if (['done', 'cancelled', 'merge_ready', 'merging', 'merged'].includes(w.status)) return `${key} is ${w.status}; not cancelled (integration started or finished)`;
     if (!this.store.transition(w.id, [w.status], 'cancelled', {}, `cancelled by ${by}: ${note}`.slice(0, 500))) return 'state changed concurrently; retry';
@@ -713,7 +719,8 @@ export class Workflow {
 
   // ---------------------------------------------------------------- defects
   createDefect(p: ProjectRow, d: { title: string; description: string; severity: string; paths: string[]; source: string; acceptance: string[]; requirementKeys?: string[]; role?: string }): WorkItemRow {
-    const key = this.store.nextKey(p.id, 'D');
+    // F- (fix), not D-: decisions own D- keys, and a defect sharing a decision's key would hijack dependencies on it.
+    const key = this.store.nextKey(p.id, 'F');
     const w = this.store.createWorkItem(p.id, {
       key, type: 'defect', title: d.title, description: `${d.description}\n\nSeverity: ${d.severity}. Source: ${d.source}.`, acceptance: d.acceptance.length ? d.acceptance : ['The defect is fixed and covered by a regression test'],
       requirement_keys: d.requirementKeys ?? [], depends_on: [], paths: d.paths, role: d.role ?? guessRole(d.paths), complexity: SEVERITY_RANK[d.severity as Severity] >= 3 ? 'high' : 'medium',
