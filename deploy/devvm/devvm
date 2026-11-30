@@ -3,6 +3,7 @@
 
 import argparse
 import fcntl
+import io
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,8 @@ import shlex
 import signal
 import socket
 import subprocess
+import tarfile
+import threading
 import sys
 import time
 import uuid
@@ -380,6 +383,136 @@ def gate(command, cpus, ram_mib, disk_gib, ttl_minutes, network, status_file=Non
             print(f"Lease {value} cleanup will be retried by the host reaper: {exc}", file=sys.stderr)
 
 
+LOG_CAP = 2 * 1024 * 1024  # per step, like the orchestrator's maxCaptureBytes for one gate's output
+
+
+def gate_batch(spec_file, out_dir, cpus, ram_mib, disk_gib, ttl_minutes, network):
+    """Run all of one commit's gates in ONE fresh VM: unpack the archive (stdin) once, run an optional setup command
+    once, then each gate in order, each under its own timeout and in its own PID namespace (nothing a step starts
+    outlives it). Exit codes and the last LOG_CAP bytes of each step's output are written by `dev` into a 0700
+    directory that the untrusted `devgate` user cannot write, then copied to out_dir (<i>.rc, <i>.log, setup.rc/.log,
+    unpack.rc). Exit 75 means the VM could not run the batch (an outage); exit 3 means it ran but its results could not
+    be read back (a gate error).
+    """
+    spec = json.loads(Path(spec_file).read_text())
+    gates = spec.get("gates") or []
+    try:
+        steps = [(str(i), g["command"], max(1, int(g.get("timeout_sec", 900)))) for i, g in enumerate(gates)]
+        setup = (spec["setup"], max(1, int(spec.get("setup_timeout_sec", 900)))) if spec.get("setup") else None
+    except (KeyError, TypeError, ValueError):
+        print("devvm: gate-batch spec needs gates with a command and an integer timeout_sec", file=sys.stderr)
+        return 2
+    if not steps or not all(isinstance(c, str) for _, c, _ in steps) or (setup and not isinstance(setup[0], str)):
+        print("devvm: gate-batch needs a non-empty gates list with commands", file=sys.stderr)
+        return 2
+    value = uuid.uuid4().hex
+    try:
+        try:
+            lease = provision(value, cpus, ram_mib, disk_gib, ttl_minutes)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            print(f"devvm: unavailable: {exc}", file=sys.stderr, flush=True)
+            return EX_UNAVAILABLE
+        # A fresh PID namespace per step in every mode (its processes die with it); no network unless --network, and
+        # then only the egress proxy (the guest has no other path).
+        isolate = "unshare --pid --fork --mount-proc" + ("" if network else " --net")
+        proxy = (f" HTTPS_PROXY={GUEST_PROXY} HTTP_PROXY={GUEST_PROXY} https_proxy={GUEST_PROXY} http_proxy={GUEST_PROXY}"
+                 if network else "")
+        directory = f"/tmp/agent-gate.{value}"
+        status_dir = f"$HOME/.gate-status-{value}"
+
+        def step(tag, command, timeout_sec):
+            # Output and status are written by dev's shell: devgate can neither forge nor delete them. Only the last
+            # LOG_CAP bytes are kept. Anything of devgate's still alive afterwards is killed before the next step.
+            return (f"sudo {isolate} runuser -u devgate -- env -C \"$directory\" CI=true{proxy} "
+                    f"timeout --kill-after=15 {timeout_sec} /bin/bash -c {shlex.quote(command)} 2>&1 "
+                    f'| tail -c {LOG_CAP} > "$status/{tag}.log"; rc=${{PIPESTATUS[0]}}; '
+                    f'sudo pkill -KILL -u devgate 2>/dev/null; printf "%s\\n" "$rc" > "$status/{tag}.rc"')
+        # Scheduled jobs (cron, at) would start outside the per-step PID namespace: deny them to devgate first.
+        parts = [f'set -u; status="{status_dir}"; directory={directory}; mkdir -m 700 "$status"; ',
+                 'printf "devgate\\n" | sudo tee -a /etc/cron.deny /etc/at.deny >/dev/null 2>&1; ',
+                 'if mkdir -m 700 "$directory" && tar --no-same-owner --no-same-permissions -xf - -C "$directory" '
+                 '&& sudo chown -hR devgate:devgate "$directory"; then echo 0 > "$status/unpack.rc"; '
+                 'else printf "%s\\n" "$?" > "$status/unpack.rc"; exit 0; fi; ']
+        if setup:
+            parts.append(step("setup", *setup) + "; ")
+            parts.append('if [ "$(cat "$status/setup.rc")" != 0 ]; then exit 0; fi; ')
+        for tag, command, timeout_sec in steps:
+            parts.append(step(tag, command, timeout_sec) + "; ")
+        parts.append("exit 0")
+        # bash explicitly: the steps read ${PIPESTATUS[0]}.
+        transport = subprocess.run(guest_ssh(lease, quiet=True) + ["dev@localhost", "bash -c " + shlex.quote("".join(parts))],
+                                   stdin=sys.stdin.buffer, check=False).returncode
+        # Read back as a stream with a byte cap and a deadline: untrusted output can never fill the controller's memory
+        # or hold it forever. Any read-back failure fails closed (exit 3: the gates count as errors, not passes).
+        cap = (len(steps) + 3) * (LOG_CAP + 64 * 1024)
+        reader = subprocess.Popen(guest_ssh(lease, quiet=True) + ["dev@localhost", f'tar -C "{status_dir}" -cf - .'],
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        timer = threading.Timer(300, reader.kill)
+        timer.start()
+        chunks, size, over = [], 0, False
+        try:
+            while True:
+                chunk = reader.stdout.read(65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                size += len(chunk)
+                if size > cap:
+                    over = True
+                    break
+        finally:
+            timer.cancel()
+            reader.kill()
+            reader.wait(timeout=30)
+        data = b"".join(chunks)
+        if not data and reader.returncode == 255:
+            print(f"devvm: unavailable: could not read the batch results (transport exit {transport})", file=sys.stderr, flush=True)
+            return EX_UNAVAILABLE
+        out = Path(out_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        if over:
+            print("devvm: the batch results exceeded the size cap", file=sys.stderr, flush=True)
+            return 3
+        # Only top-level status files (./N.rc, ./N.log, ...) are taken: no other path can shadow a result.
+        allowed = re.compile(r"(?:\./)?((?:unpack|setup|\d+)\.(?:rc|log))")
+        try:
+            with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
+                for member in archive.getmembers():
+                    match = allowed.fullmatch(member.name)
+                    if member.isfile() and match and member.size <= LOG_CAP + 64 * 1024:
+                        (out / match[1]).write_bytes(archive.extractfile(member).read())
+        except tarfile.TarError as exc:
+            print(f"devvm: the batch results could not be read: {exc}", file=sys.stderr, flush=True)
+            return 3
+        if not (out / "unpack.rc").exists():
+            if not data:
+                print("devvm: unavailable: the guest reported no batch status", file=sys.stderr, flush=True)
+                return EX_UNAVAILABLE
+            print("devvm: the batch results are incomplete (no unpack status)", file=sys.stderr, flush=True)
+            return 3
+        # Every step the guest script must have reached has its status: otherwise fail closed.
+        expected = []
+        if (out / "unpack.rc").read_text().strip() == "0":
+            expected = ["setup.rc"] if setup else []
+            if not setup or (out / "setup.rc").exists() and (out / "setup.rc").read_text().strip() == "0":
+                expected += [f"{tag}.rc" for tag, _, _ in steps]
+        missing = [name for name in expected if not (out / name).exists()]
+        if missing and transport == 255:
+            # The SSH session dropped mid-batch: an infrastructure outage, not the commit's failure.
+            print(f"devvm: unavailable: the VM connection was lost during the batch (missing {', '.join(missing[:3])})",
+                  file=sys.stderr, flush=True)
+            return EX_UNAVAILABLE
+        if missing:
+            print(f"devvm: the batch results are incomplete (missing {', '.join(missing[:3])})", file=sys.stderr, flush=True)
+            return 3
+        return 0
+    finally:
+        try:
+            destroy(value, wake=False)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            print(f"Lease {value} cleanup will be retried by the host reaper: {exc}", file=sys.stderr)
+
+
 def image_build():
     """Build a new base image in a builder VM (toolchains + agent CLIs, no secrets) and make it current.
 
@@ -442,6 +575,11 @@ def main():
     remote_gate.add_argument("--status-file", type=Path)
     size_options(remote_gate, ttl=30)
     remote_gate.add_argument("command")
+    batch = commands.add_parser("gate-batch")
+    batch.add_argument("--network", action="store_true")
+    batch.add_argument("--spec", type=Path, required=True)
+    batch.add_argument("--out-dir", type=Path, required=True)
+    size_options(batch, ttl=60)
     for operation in ("status", "destroy"):
         commands.add_parser(operation).add_argument("id", type=identifier)
     commands.add_parser("image-build")
@@ -456,6 +594,8 @@ def main():
     ssh.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     operation = args.operation
+    if operation == "gate-batch":
+        return gate_batch(args.spec, args.out_dir, args.cpus, args.ram_mib, args.disk_gib, args.ttl_minutes, args.network)
     if operation == "gate":
         return gate(args.command, args.cpus, args.ram_mib, args.disk_gib, args.ttl_minutes, args.network, args.status_file)
     if operation == "ssh":

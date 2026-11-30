@@ -10,7 +10,8 @@ import { gateEnv, runSandboxed } from '../security/sandbox.js';
 import { scanTree } from '../security/secrets.js';
 import type { Ctx } from './ctx.js';
 import { assertGatesRunnable, gateBackendKind, GateBackendUnavailableError, gatesRanOk, holdGates } from './gate-backend.js';
-import { prepareVmSource, runVmCommand } from '../vm/devvm.js';
+import { BATCH_MAX_MS, batchBudgetMs, devvmSupportsBatch, prepareVmSource, runVmBatch, runVmCommand } from '../vm/devvm.js';
+import { json } from '../core/db.js';
 
 export interface GateResult { name: string; required: boolean; status: 'pass' | 'fail' | 'error'; exitCode: number | null; durationMs: number; excerpt: string; logPath: string; sandbox: string }
 export interface GateSummary { passed: boolean; results: GateResult[]; commit: string }
@@ -37,17 +38,58 @@ export async function runGates(ctx: Ctx, opts: { projectId: string; workItemId: 
   // Never export credentials to a VM: the exact archive is built once and scanned exhaustively before any export.
   const prepared = vm ? await prepareVmSource({ kind: 'git', cwd: opts.cwd, gitDir: opts.gitDir, commit: opts.commit }) : null;
   const blockExport = !!prepared?.hits.length;
+  const record = (g: QualityGate, r: { exitCode: number | null; durationMs: number; sandbox: string }, status: GateResult['status'], out: string, started: number) => {
+    const logPath = join(logDir, `${g.name.replace(/[^a-z0-9_.-]/gi, '_')}.log`);
+    writeFileSync(logPath, redact(out), { mode: 0o600 });
+    results.push({ name: g.name, required: g.required, status, exitCode: r.exitCode, durationMs: r.durationMs, excerpt: excerpt(out, ctx.cfg.limits.maxOutputExcerpt), logPath, sandbox: r.sandbox });
+    ctx.db.run(
+      `INSERT INTO gate_runs(id, project_id, work_item_id, scope, commit_sha, name, command, required, status, exit_code, duration_ms, output_excerpt, log_path, started_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      newId('gate'), opts.projectId, opts.workItemId, opts.scope, opts.commit, g.name, g.command, g.required ? 1 : 0, status, r.exitCode, r.durationMs,
+      results.at(-1)!.excerpt, logPath, started,
+    );
+  };
+  // Optional per-project setup (e.g. `npm ci`), run once before the gates.
+  const settings = json<{ gateSetup?: unknown }>(ctx.db.get<{ settings: string }>('SELECT settings FROM projects WHERE id=?', opts.projectId)?.settings, {});
+  const setup = typeof settings.gateSetup === 'string' && settings.gateSetup.trim() ? settings.gateSetup.trim() : null;
   try {
 
-  for (const g of opts.gates) {
+  const timeouts = opts.gates.map((g) => ({ command: g.command, timeoutSec: Math.max(1, Math.floor(Number(g.timeout_sec ?? 900)) || 900) }));
+  const setupStep = setup ? { command: setup, timeoutSec: 1800 } : null;
+  if (prepared && opts.gates.length && batchBudgetMs(timeouts, setupStep) <= BATCH_MAX_MS && await batchSupported(ctx.cfg.vm.command!)) {
+    // One VM for all of this commit's gates (unpack and setup once), instead of one VM boot per gate.
+    const started = ctx.clock.now();
+    ctx.events.emit('gates.step', `${opts.scope} gates on ${opts.commit.slice(0, 8)}: ${opts.gates.length} gate(s)${setup ? ' after setup' : ''} in one VM`, { projectId: opts.projectId });
+    const b = await runVmBatch(ctx.cfg.vm.command!, prepared, timeouts, setupStep, ctx.cfg.security.gateNetwork, ctx.cfg.vm.gate);
+    if (b.unavailable) {
+      const reason = `gate batch: ${b.stderr.trim().split('\n').filter((l) => /devvm|ssh|unavailable/i.test(l)).slice(-2).join(' ') || 'devvm did not run the batch'}`;
+      holdGates(ctx, reason);
+      throw new GateBackendUnavailableError(reason);
+    }
+    if (setup && b.setup) writeFileSync(join(logDir, 'gate-setup.log'), redact(`$ ${setup}\n${b.setup.output}${b.setup.timedOut ? '\n[timed out]' : ''}`), { mode: 0o600 });
+    const why = b.spawnError ?? (b.unpack !== 0 ? `the VM could not unpack the source (exit ${b.unpack})` : null);
+    // A failing setup (e.g. npm ci on a broken lockfile) is the commit's own failure, as on the per-gate path.
+    const setupFailed = !why && setup && b.setup && b.setup.exitCode !== 0
+      ? `setup \`${setup}\` ${b.setup.timedOut ? 'timed out' : `exited ${b.setup.exitCode}`} (see gate-setup.log): gate not run` : null;
+    const per = Math.round(b.durationMs / opts.gates.length);
+    opts.gates.forEach((g, i) => {
+      const st = b.steps[i];
+      if (setupFailed) { record(g, { exitCode: b.setup!.exitCode, durationMs: 0, sandbox: 'devvm' }, 'fail', `$ ${g.command}\n${setupFailed}`, started); return; }
+      if (!st || why) { record(g, { exitCode: null, durationMs: 0, sandbox: 'devvm' }, 'error', `$ ${g.command}\n[spawn error] ${why ?? 'the gate did not run'}`, started); return; }
+      const out = `$ ${g.command}\n${st.output}${st.timedOut ? '\n[timed out]' : ''}`;
+      record(g, { exitCode: st.exitCode, durationMs: per, sandbox: 'devvm' }, st.timedOut ? 'error' : st.exitCode === 0 ? 'pass' : 'fail', out, started);
+    });
+  } else for (const g of opts.gates) {
     const started = ctx.clock.now();
     ctx.events.emit('gates.step', `${opts.scope} gate ${g.name} started on ${opts.commit.slice(0, 8)}`, { projectId: opts.projectId });
     const timeoutMs = (g.timeout_sec ?? 900) * 1000;
-    const r = prepared ? await runVmCommand(ctx.cfg.vm.command!, prepared, g.command, ctx.cfg.security.gateNetwork, timeoutMs, ctx.cfg.vm.gate)
+    // One VM (or sandbox) per gate: setup runs in each. Braces keep a '#' or trailing '&' in setup from eating the gate.
+    const cmd = setup ? `{ ${setup}\n} && { ${g.command}\n}` : g.command;
+    const r = prepared ? await runVmCommand(ctx.cfg.vm.command!, prepared, cmd, ctx.cfg.security.gateNetwork, timeoutMs, ctx.cfg.vm.gate)
       : await runSandboxed(
       ctx.cfg,
       { cwd: opts.cwd, writable: [opts.cwd, home], readOnly: opts.gitDir ? [opts.gitDir] : [], hide: [ctx.paths.home], network: ctx.cfg.security.gateNetwork, readOnlyLast: [join(opts.cwd, '.git')] },
-      g.command,
+      cmd,
       gateEnv(ctx.cfg, home),
       timeoutMs,
     );
@@ -58,16 +100,7 @@ export async function runGates(ctx: Ctx, opts: { projectId: string; workItemId: 
       throw new GateBackendUnavailableError(reason);
     }
     const out = `$ ${g.command}\n${r.stdout}\n${r.stderr}${r.timedOut ? '\n[timed out]' : ''}${r.spawnError ? `\n[spawn error] ${r.spawnError}` : ''}`;
-    const logPath = join(logDir, `${g.name.replace(/[^a-z0-9_.-]/gi, '_')}.log`);
-    writeFileSync(logPath, redact(out), { mode: 0o600 });
-    const status: GateResult['status'] = r.spawnError || r.timedOut ? 'error' : r.exitCode === 0 ? 'pass' : 'fail';
-    results.push({ name: g.name, required: g.required, status, exitCode: r.exitCode, durationMs: r.durationMs, excerpt: excerpt(out, ctx.cfg.limits.maxOutputExcerpt), logPath, sandbox: r.sandbox });
-    ctx.db.run(
-      `INSERT INTO gate_runs(id, project_id, work_item_id, scope, commit_sha, name, command, required, status, exit_code, duration_ms, output_excerpt, log_path, started_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      newId('gate'), opts.projectId, opts.workItemId, opts.scope, opts.commit, g.name, g.command, g.required ? 1 : 0, status, r.exitCode, r.durationMs,
-      results.at(-1)!.excerpt, logPath, started,
-    );
+    record(g, r, r.spawnError || r.timedOut ? 'error' : r.exitCode === 0 ? 'pass' : 'fail', out, started);
   }
   } finally { prepared?.dispose(); }
 
@@ -103,4 +136,14 @@ export function gateEvidence(ctx: Ctx, projectId: string, commit: string): Array
 
 export function failedGateText(s: GateSummary): string {
   return s.results.filter((r) => r.status !== 'pass' && r.required).map((r) => `### Gate "${r.name}" ${r.status} (exit ${r.exitCode})\n\`\`\`\n${r.excerpt}\n\`\`\``).join('\n\n');
+}
+
+let batchCache: { exe: string; ok: boolean; at: number } | null = null;
+/** Tests only: forget the cached gate-batch capability (a test swaps the devvm copy). */
+export const batchSupportForTests = { reset(): void { batchCache = null; } };
+/** Whether the installed devvm has gate-batch (checked once per executable path; older copies keep one VM per gate). */
+async function batchSupported(exe: string): Promise<boolean> {
+  // Re-checked every 10 minutes, so an upgraded or downgraded devvm is noticed without a restart.
+  if (batchCache?.exe !== exe || Date.now() - batchCache.at > 10 * 60_000) batchCache = { exe, ok: await devvmSupportsBatch(exe).catch(() => false), at: Date.now() };
+  return batchCache.ok;
 }

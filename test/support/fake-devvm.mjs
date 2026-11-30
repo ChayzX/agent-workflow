@@ -104,5 +104,41 @@ switch (op) {
     } finally { rmSync(root, { recursive: true, force: true }); }
     break;
   }
+  case 'gate-batch': {
+    // Same contract as deploy/devvm/devvm gate-batch. settings.noBatch makes this copy look older (no gate-batch).
+    if (settings.noBatch) fail('unknown operation gate-batch');
+    if (rest.includes('--help')) { process.stdout.write('usage: devvm gate-batch --spec SPEC --out-dir OUT_DIR [--network] ...\n'); process.exit(0); }
+    admission();
+    const spec = JSON.parse(readFileSync(opt(rest, '--spec'), 'utf8'));
+    const out = opt(rest, '--out-dir');
+    const network = rest.includes('--network');
+    const tarball = readStdin();
+    if (settings.dropSsh) { process.stderr.write('ssh: connection lost\n'); process.exit(255); }
+    const root = mkdtempSync(join(state, 'gate-'));
+    try {
+      mkdirSync(join(root, 'home', 'dev'), { recursive: true });
+      mkdirSync(out, { recursive: true });
+      const work = join(root, 'work'); mkdirSync(work);
+      writeFileSync(join(root, 'source.tar'), tarball);
+      const x = spawnSync('tar', ['-xf', join(root, 'source.tar'), '-C', work]);
+      writeFileSync(join(out, 'unpack.rc'), `${x.status ?? 1}\n`);
+      if (x.status !== 0) break;
+      const env = { PATH: process.env.PATH, HOME: join(root, 'home', 'dev'), LANG: 'C.UTF-8', FAKE_GUEST_ROOT: root, CI: 'true' }; // like runIn: nothing from the controller
+      const step = (tag, command, timeoutSec) => {
+        const r = spawnSync('/bin/bash', ['-c', command], { cwd: work, env, encoding: 'utf8', timeout: timeoutSec * 1000 });
+        writeFileSync(join(out, `${tag}.log`), `${r.stdout ?? ''}${r.stderr ?? ''}`);
+        const rc = r.error && r.error.code === 'ETIMEDOUT' ? 124 : r.status ?? 1;
+        writeFileSync(join(out, `${tag}.rc`), `${rc}\n`);
+        return rc;
+      };
+      appendFileSync(join(state, 'batches.jsonl'), JSON.stringify({ gates: spec.gates.length, setup: spec.setup, network }) + '\n');
+      if (spec.setup && step('setup', spec.setup, spec.setup_timeout_sec ?? 900) !== 0) break;
+      spec.gates.forEach((g, i) => {
+        appendFileSync(join(state, 'gates.jsonl'), JSON.stringify({ command: g.command, network, bytes: tarball.length, files: readdirSync(work).sort() }) + '\n');
+        step(String(i), g.command, g.timeout_sec ?? 900);
+      });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+    break;
+  }
   default: fail(`unknown operation ${op}`);
 }

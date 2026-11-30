@@ -3,6 +3,7 @@
 import importlib.machinery
 import importlib.util
 import json
+import shlex
 from pathlib import Path
 import subprocess
 import tempfile
@@ -179,6 +180,81 @@ class ControllerTunnel(unittest.TestCase):
                 mock.patch.object(devvm.subprocess, "run", run):
             devvm.image_build()
         self.assertIn("PROXY=http://127.0.0.1:3128", seen["argv"][-1])
+
+    def _batch(self, members, spec, network=True, read_rc=0, raw=None, transport=0):
+        import io as _io, tarfile as _tar
+        buf = _io.BytesIO()
+        with _tar.open(fileobj=buf, mode="w") as t:
+            for name, data, kind in members:
+                info = _tar.TarInfo(name)
+                if kind == "sym":
+                    info.type, info.linkname = _tar.SYMTYPE, "/etc/passwd"
+                    t.addfile(info)
+                else:
+                    info.size = len(data); t.addfile(info, _io.BytesIO(data))
+        calls = []
+
+        class Reader:
+            def __init__(self, argv, **kwargs):
+                calls.append(argv); self.stdout = _io.BytesIO(buf.getvalue() if raw is None else raw); self.returncode = read_rc
+            def kill(self): pass
+            def wait(self, timeout=None): return self.returncode
+
+        d = tempfile.mkdtemp()
+        specf = Path(d) / "spec.json"
+        specf.write_text(json.dumps(spec))
+        out = Path(d) / "out"
+        with mock.patch.object(devvm, "provision", lambda *a, **k: LEASE), \
+                mock.patch.object(devvm, "destroy", lambda *a, **k: None), \
+                mock.patch.object(devvm.subprocess, "run", lambda argv, **k: calls.append(argv) or subprocess.CompletedProcess(argv, transport)), \
+                mock.patch.object(devvm.subprocess, "Popen", Reader):
+            rc = devvm.gate_batch(specf, out, 2, 2048, 12, 30, network=network)
+        return rc, out, calls, d
+
+    def test_gate_batch_runs_all_gates_in_one_vm_and_reads_back_only_status_files(self):
+        spec = {"setup": "npm ci", "gates": [{"command": "npm run lint", "timeout_sec": 60}, {"command": "sleep 9", "timeout_sec": 1}]}
+        rc, out, calls, d = self._batch([("unpack.rc", b"0\n", ""), ("setup.rc", b"0\n", ""), ("0.rc", b"0\n", ""), ("0.log", b"ok\n", ""),
+                                          ("1.rc", b"124\n", ""), ("../0.log", b"evil", ""), ("1.log", b"", "sym"), ("other.txt", b"x", "")], spec)
+        self.assertEqual(rc, 0)
+        script = shlex.split(calls[0][-1])[2]  # dev@localhost "bash -c <script>"
+        self.assertEqual(script.count("runuser -u devgate"), 3, "setup plus two gates, all as devgate")
+        self.assertEqual(script.count("unshare --pid --fork --mount-proc runuser"), 3, "a PID namespace per step, network or not")
+        self.assertEqual(script.count("sudo pkill -KILL -u devgate"), 3, "leftovers killed after every step")
+        self.assertIn("timeout --kill-after=15 1 /bin/bash -c 'sleep 9'", script)
+        self.assertIn(f"| tail -c {devvm.LOG_CAP} >", script, "logs are capped in the guest")
+        self.assertIn('if [ "$(cat "$status/setup.rc")" != 0 ]; then exit 0; fi', script, "gates skipped after a failed setup")
+        self.assertIn("HTTPS_PROXY=http://127.0.0.1:3128", script)
+        self.assertIn("sudo tee -a /etc/cron.deny /etc/at.deny", script, "no scheduled jobs for devgate")
+        self.assertEqual(sorted(p.name for p in out.iterdir()), ["0.log", "0.rc", "1.rc", "setup.rc", "unpack.rc"])
+        self.assertEqual((out / "0.log").read_bytes(), b"ok\n", "a ../ member cannot overwrite a result")
+        self.assertFalse((Path(d) / "0.log").exists())
+
+    def test_gate_batch_offline_gets_no_network_namespace(self):
+        rc, out, calls, d = self._batch([("unpack.rc", b"0\n", ""), ("0.rc", b"0\n", "")], {"gates": [{"command": "true"}]}, network=False)
+        self.assertEqual(rc, 0)
+        script = shlex.split(calls[0][-1])[2]
+        self.assertIn("unshare --pid --fork --mount-proc --net runuser", script)
+        self.assertNotIn("HTTPS_PROXY", script)
+
+    def test_gate_batch_fails_closed_on_missing_results_and_bad_spec(self):
+        spec = {"gates": [{"command": "true"}, {"command": "false"}]}
+        rc, *_ = self._batch([("unpack.rc", b"0\n", ""), ("0.rc", b"0\n", "")], spec)
+        self.assertEqual(rc, 3, "a step without status is never a pass")
+        rc, *_ = self._batch([("0.rc", b"0\n", "")], spec)
+        self.assertEqual(rc, 3, "results without unpack status are incomplete")
+        rc, *_ = self._batch([], spec, read_rc=255, raw=b"")
+        self.assertEqual(rc, devvm.EX_UNAVAILABLE, "nothing read over a lost transport is an outage")
+        rc, *_ = self._batch([("unpack.rc", b"0\n", ""), ("0.rc", b"0\n", "")], spec, transport=255)
+        self.assertEqual(rc, devvm.EX_UNAVAILABLE, "SSH dropped mid-batch: an outage, not gate errors")
+        rc, *_ = self._batch([], spec, read_rc=255, raw=b"")
+        self.assertEqual(rc, devvm.EX_UNAVAILABLE, "nothing read over a lost transport is an outage")
+        rc, *_ = self._batch([("unpack.rc", b"0\n", "")], {"gates": [{"command": "true", "timeout_sec": "x"}]})
+        self.assertEqual(rc, 2)
+
+    def test_gate_batch_size_cap(self):
+        with mock.patch.object(devvm, "LOG_CAP", 16):
+            rc, *_ = self._batch([("unpack.rc", b"0\n", ""), ("0.rc", b"0\n", ""), ("0.log", b"x" * 400_000, "")], {"gates": [{"command": "yes"}]})
+        self.assertEqual(rc, 3)
 
 
 if __name__ == "__main__":

@@ -107,6 +107,8 @@ export interface QualityGate {
 
 export interface ProjectSettings {
   gates: QualityGate[];
+  /** Run once before the gates in the same VM (e.g. `npm ci`); prefixed to each gate on the one-VM-per-gate paths. */
+  gateSetup?: string;
   verify_commands: string[];     // clean-environment install/build verification for the release
   auto_merge: boolean;
   integration_audit_every: number; // merges between integration audits
