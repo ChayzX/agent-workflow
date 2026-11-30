@@ -153,6 +153,8 @@ export class CodexAdapter implements ProviderAdapter {
         const failure = classifyText(msg, now);
         const mapped = classifyCodexErrorInfo(errorInfo);
         if (mapped) failure.cls = mapped;
+        // A structured provider code is the provider's word, even when the reset time had to be read from its text.
+        if (mapped === 'usage_limit' && failure.resetAt) failure.resetSource = 'provider';
         if (failure.cls === 'unknown' && run.signal) { failure.cls = 'killed'; failure.message = `terminated by ${run.signal}${run.stderr.trim() ? `: ${run.stderr.trim().slice(-300)}` : ''}`; }
         if (failure.cls === 'usage_limit') base.rateLimits.push({ window: failure.limitKind ?? 'unknown', status: 'rejected', resetsAt: failure.resetAt ?? null });
         return { ...base, ok: false, failure };
