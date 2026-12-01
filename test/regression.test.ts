@@ -793,3 +793,22 @@ test('live finding (Modmallow): a plain .npmrc is not a secret; npm auth lines i
     assert.ok(scanDiff(`+++ b/.npmrc\n@@ -0,0 +1 @@\n${padded}\n`).length > 0, 'a long added .npmrc line in a diff is scanned');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('live finding (Modmallow): blocked items are not completion; no completion audit while any item is blocked', async () => {
+  const h = makeHarness(demoBehaviour());
+  try {
+    const p0 = newDemoProject(h, DEMO_GOAL);
+    const wf = h.sup.workflow;
+    await drive(h, () => wf.store.workItems(p0.id).length >= 3, p0.id, { maxTicks: 400 });
+    // Block every planned item and settle all work, so the only thing between the project and an audit is the rule.
+    const blockAll = () => {
+      h.ctx.db.run("UPDATE work_items SET status='blocked', status_reason='agent reported blocked: test' WHERE project_id=? AND status NOT IN ('done','cancelled')", p0.id);
+      h.ctx.db.run("UPDATE tasks SET status='cancelled' WHERE project_id=? AND status IN ('queued','running','waiting_message','waiting_capacity')", p0.id);
+    };
+    for (let i = 0; i < 30; i++) { blockAll(); await h.sup.tick(); await h.sup.settle(); h.clock.advance(60_000); }
+    assert.ok(wf.store.workItems(p0.id).some((w) => w.status === 'blocked' && w.type !== 'defect'), 'planned items are blocked');
+    assert.equal(h.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM decisions WHERE project_id=? AND status NOT IN ('decided','blocked')", p0.id)!.n, 0, 'no undecided debates hold the audit back');
+    assert.equal(h.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM audits WHERE project_id=? AND kind='completion'", p0.id)!.n, 0, 'no audit of an unbuilt product');
+    assert.notEqual(wf.store.project(p0.id)!.status, 'auditing');
+  } finally { h.cleanup(); }
+});
