@@ -189,7 +189,10 @@ export class Workflow {
     }
 
     // Completion detection → audit (never just because the backlog is empty: the audit decides).
-    const open = this.store.workItems(p.id).filter((w) => !['done', 'cancelled', 'blocked'].includes(w.status));
+    // A blocked defect may end the run (its blocker is recorded at release), but a blocked planned item is unbuilt
+    // product: auditing then floods the backlog with one remediation item per requirement (Modmallow, 2026-11-29).
+    // A blocked item already waits on the operator, who can unblock or cancel it.
+    const open = this.store.workItems(p.id).filter((w) => !['done', 'cancelled', 'blocked'].includes(w.status) || (w.status === 'blocked' && w.type !== 'defect'));
     const activeTasks = this.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM tasks WHERE project_id=? AND status IN ('queued','running','waiting_message','waiting_capacity')", p.id)!.n;
     const pendingMsgs = this.bus.actionablePending(p.id).length;
     if (!open.length && !activeTasks && !pendingMsgs && !undecided.length && !this.jobCount(p.id) && fresh.length) {
