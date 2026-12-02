@@ -416,6 +416,9 @@ export class Supervisor {
           case 'unblock_item':
             if (p) result = this.workflow.unblock(p, String(args.key), String(args.note ?? ''), c.issued_by);
             break;
+          case 'operator_note':
+            if (p) result = this.workflow.operatorNote(p, String(args.text ?? ''), c.issued_by, args.key ? String(args.key) : null);
+            break;
           case 'ack':
             result = this.escalation.ack(String(args.id), c.issued_by);
             break;

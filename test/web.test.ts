@@ -38,6 +38,14 @@ test('dashboard: auth, CSRF, cookie flags, headers, limits, project API and XSS-
     assert.equal((await fetch(`${B}/api/projects/${p.id}/pause`, { method: 'POST', headers: C })).status, 403, 'state change needs CSRF header');
     assert.equal((await fetch(`${B}/api/projects/${p.id}/pause`, { method: 'POST', headers: { ...C, ...H } })).status, 202);
     assert.equal(h.ctx.db.get<{ command: string }>('SELECT command FROM commands ORDER BY id DESC LIMIT 1')!.command, 'pause');
+    const say = (body: unknown, headers: Record<string, string> = { ...C, ...H }) => fetch(`${B}/api/projects/${p.id}/say`, { method: 'POST', headers, body: JSON.stringify(body) });
+    assert.equal((await say({ text: 'hi' }, C)).status, 403, 'message needs CSRF header');
+    assert.equal((await say({ text: '  ' })).status, 400);
+    assert.equal((await say({ text: 'x'.repeat(2001) })).status, 400);
+    assert.equal((await say({ text: 'hi', item: 'W-1; drop' })).status, 400);
+    assert.equal((await say({ text: 'Use the default vault.', item: 'W-001' })).status, 202);
+    assert.ok(Array.isArray(((await (await fetch(`${B}/api/projects/${p.id}`, { headers: C })).json()) as any).operatorNotes));
+    assert.equal(h.ctx.db.get<{ command: string }>('SELECT command FROM commands ORDER BY id DESC LIMIT 1')!.command, 'operator_note');
     const big = await fetch(`${B}/api/projects`, { method: 'POST', headers: { ...C, ...H }, body: 'a'.repeat(300_000) }).catch(() => null);
     assert.ok(!big || big.status === 413, 'oversized body rejected with 413');
     assert.equal((await fetch(`${B}/api/projects`, { method: 'POST', headers: { ...C, ...H }, body: JSON.stringify({ goal: 'short', repo: 'new' }) })).status, 400);

@@ -64,12 +64,16 @@ export function buildPrompt(i: PromptInput): BuiltPrompt {
   const inbox = task.agent_id ? i.bus.inbox(project.id, task.agent_id, task.role) : [];
   const delivered = inbox.map((m) => m.id);
   const inboxText = inbox.map(fmtMsg).join('\n');
+  const notes = store.operatorNotes(project.id, task.work_item_id ?? null);
+  const operator: Section | null = notes.length ? { title: 'Messages from the operator (the human owner of this project; these override earlier plans and assumptions, never the policies)', priority: 0,
+    body: list(notes.map((n) => `${new Date(n.created_at).toISOString().slice(0, 10)}${n.work_item_id ? ` [${wi?.key ?? 'this item'}]` : ''}: ${n.summary}`)) } : null;
 
   if (i.resume) {
     const s: Section[] = [
       { title: 'Resuming your session', priority: 0, body: `Continue the same task (${task.kind}${wi ? ` for ${wi.key}` : ''}). Reason for resume: ${input.resume_reason ?? 'previous run was interrupted'}.` },
     ];
     if (inboxText) s.push({ title: 'New information since your last turn', priority: 1, body: inboxText });
+    if (operator) s.push(operator);
     for (const [k, v] of Object.entries(i.extra)) if (v) s.push({ title: k, priority: 2, body: v });
     s.push({ title: 'Output', priority: 0, body: 'When done, return the final JSON object matching the required schema.' });
     return { prompt: renderSections(s, i.cfg.limits.maxPromptChars), deliveredMessageIds: delivered };
@@ -152,6 +156,7 @@ export function buildPrompt(i: PromptInput): BuiltPrompt {
     s.push({ title: 'Continuing work started by another session', priority: 1, body: `A previous session could not be resumed. Its checkpoints are below; the working directory may already contain partial changes — inspect \`git status\` and \`git diff\` before continuing.\n${cps || '- (no checkpoints)'}` });
   }
   if (inboxText) s.push({ title: 'Messages for you', priority: 2, body: inboxText });
+  if (operator) s.push(operator);
   const decisions = store.decisions(project.id).filter((d) => d.status === 'decided').slice(-10);
   if (decisions.length && !['plan'].includes(task.kind)) s.push({ title: 'Architecture decisions in force', priority: 3, body: list(decisions.map((d) => `${d.key} ${d.title}: ${d.outcome}`)) });
   s.push({ title: 'Collaboration', priority: 4, body: `Use the "messages" array to contact other roles (${Object.keys(ROLES).slice(0, 8).join(', ')}, …). Types: question, assist_request, proposal, challenge, finding, revision_request, transfer, blocker. Keep it empty when not needed.` });

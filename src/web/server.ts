@@ -159,6 +159,16 @@ export class Dashboard {
       issueCommand(this.ctx, m[2]!, m[1]!, {}, actor);
       return this.send(res, 202, { queued: m[2] });
     }
+    m = /^\/api\/projects\/(prj_[a-z0-9]+)\/say$/.exec(path);
+    if (m && method === 'POST') {
+      if (!this.store.project(m[1]!)) return this.send(res, 404, { error: 'not found' });
+      const b = await this.body(req);
+      const text = typeof b.text === 'string' ? b.text.trim() : '';
+      if (!text || text.length > 2000) return this.send(res, 400, { error: 'text is required (at most 2000 characters)' });
+      if (b.item != null && (typeof b.item !== 'string' || !/^[A-Z]+-\d+$/.test(b.item))) return this.send(res, 400, { error: 'item must be a work item key' });
+      issueCommand(this.ctx, 'operator_note', m[1]!, { text, key: b.item ?? null }, actor);
+      return this.send(res, 202, { queued: 'say' });
+    }
     m = /^\/api\/approvals\/(appr_[a-z0-9]+)\/(approve|deny)$/.exec(path);
     if (m && method === 'POST') {
       try { return this.send(res, 200, this.ctx.policy.decide(m[1]!, m[2] === 'approve', actor)); } catch (e) { return this.send(res, 409, { error: (e as Error).message }); }
@@ -256,6 +266,7 @@ export function projectDetail(ctx: Ctx, store: Store, id: string) {
     messages: ctx.db.all('SELECT * FROM messages WHERE project_id=? ORDER BY created_at DESC LIMIT 200', id),
     decisions: store.decisions(id).map((d) => ({ ...d, alternatives: json(d.alternatives, []), positions: ctx.db.all('SELECT * FROM decision_positions WHERE decision_id=? ORDER BY created_at', d.id) })),
     findings: store.findings(id),
+    operatorNotes: ctx.db.all("SELECT c.created_at, c.summary, w.key AS item FROM checkpoints c LEFT JOIN work_items w ON w.id=c.work_item_id WHERE c.project_id=? AND c.kind='operator_note' ORDER BY c.created_at DESC LIMIT 20", id),
     gates: ctx.db.all('SELECT id, work_item_id, scope, commit_sha, name, command, required, status, exit_code, duration_ms, started_at FROM gate_runs WHERE project_id=? ORDER BY started_at DESC LIMIT 200', id),
     audits: ctx.db.all('SELECT * FROM audits WHERE project_id=? ORDER BY created_at DESC', id),
     releases: ctx.db.all('SELECT id, version, commit_sha, status, zip_path, sha256, github_release_url, created_at FROM releases WHERE project_id=? ORDER BY created_at DESC', id),

@@ -87,6 +87,7 @@ Projects
   pause|resume|stop [project]
   unblock ITEM|DECISION [project] --note TEXT     Return a blocked work item to ready, or reopen a blocked decision (audited)
   cancel ITEM [project] --note TEXT                Descope a work item (operator decision, audited)
+  say TEXT [project] [--item KEY]                  Message the team: every later agent prompt (or that item's) includes it
   tasks [project]   messages [project]   decisions [project]
   logs [--project P] [--follow] [--limit N]
   release [project] [--out DIR]                    Show / export the verified release ZIP
@@ -219,6 +220,13 @@ async function main(): Promise<number> {
         const id = resolveProject(store, c2);
         issueCommand(ctx, 'cancel_item', id, { key: c1, note: String(flags.note) }, 'cli');
         out(`cancel of ${c1} queued for ${id}${daemonPid(cfg) ? '' : ' (applies when the supervisor starts)'}`);
+        return 0;
+      }
+      case 'say': {
+        if (!c1) throw new Error('usage: orchestrator say "TEXT" [project] [--item KEY]');
+        const id = resolveProject(store, c2);
+        issueCommand(ctx, 'operator_note', id, { text: c1, key: flags.item ? String(flags.item) : null }, 'cli');
+        out(`message${flags.item ? ` for ${flags.item}` : ''} queued for ${id}${daemonPid(cfg) ? '' : ' (applies when the supervisor starts)'}`);
         return 0;
       }
       case 'unblock': {

@@ -640,6 +640,19 @@ export class Workflow {
     this.store.transition(w.id, ['merged'], 'done');
   }
 
+  /** A message from the human operator to the team (whole project, or one work item): shown to every later prompt in scope. */
+  operatorNote(p: ProjectRow, text: string, by: string, key?: string | null): string {
+    const body = text.trim();
+    if (!body) return 'message is empty';
+    if (body.length > 2000) return 'message is longer than 2000 characters';
+    const w = key ? this.store.workItemByKey(p.id, key) : undefined;
+    if (key && !w) return `no work item ${key}`;
+    this.store.checkpoint({ projectId: p.id, workItemId: w?.id ?? null, kind: 'operator_note', summary: body, data: { by } });
+    this.ctx.events.audit(by, 'operator.note', { projectId: p.id, target: w?.key ?? p.id, detail: { text: body } });
+    this.ctx.events.emit('operator.note', `operator message${w ? ` for ${w.key}` : ''} from ${by}: ${body.slice(0, 200)}`, { projectId: p.id });
+    return 'ok';
+  }
+
   // ---------------------------------------------------------------- messages
   private processMessages(p: ProjectRow): void {
     for (const m of this.bus.actionablePending(p.id)) {

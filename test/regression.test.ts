@@ -440,6 +440,33 @@ test('live finding (run 2): operator can unblock a wrongly blocked item; guidanc
   } finally { h.cleanup(); }
 });
 
+test('operator messages: project-wide reach every later prompt, item ones only that item; audited; bad input refused', async () => {
+  const base = demoBehaviour();
+  const prompts: Array<{ key: string | null | undefined; prompt: string }> = [];
+  const h = makeHarness((req, c) => { prompts.push({ key: req.meta.workItemKey, prompt: req.prompt }); return base(req, c); });
+  try {
+    const p0 = newDemoProject(h, DEMO_GOAL);
+    let sent = -1;
+    const p = await drive(h, (x) => done(x.status), p0.id, { maxTicks: 900, onTick: () => {
+      if (sent < 0 && h.sup.workflow.store.project(p0.id)!.status === 'active') {
+        sent = prompts.length;
+        issueCommand(h.ctx, 'operator_note', p0.id, { text: 'Operator decision: host on one ARM64 VM.' }, 'operator');
+        issueCommand(h.ctx, 'operator_note', p0.id, { text: 'Only W-003: use the default vault.', key: 'W-003' }, 'operator');
+      }
+    } });
+    assert.equal(p.status, 'completed', p.status_reason ?? '');
+    const later = prompts.slice(sent + 2); // allow for prompts built before the command was applied
+    assert.ok(later.length && later.every((x) => x.prompt.includes('host on one ARM64 VM')), 'project-wide message in every later prompt');
+    assert.ok(later.some((x) => x.key === 'W-003' && x.prompt.includes('use the default vault')), 'item message reaches that item');
+    assert.ok(!prompts.some((x) => x.key !== 'W-003' && x.prompt.includes('use the default vault')), 'item message stays with that item');
+    assert.ok(h.ctx.db.get("SELECT 1 FROM audit_log WHERE action='operator.note'"));
+    const pr = h.sup.workflow.store.project(p0.id)!;
+    assert.equal(h.sup.workflow.operatorNote(pr, '   ', 'operator'), 'message is empty');
+    assert.equal(h.sup.workflow.operatorNote(pr, 'x', 'operator', 'W-999'), 'no work item W-999');
+    assert.equal(h.sup.workflow.operatorNote(pr, 'x'.repeat(2001), 'operator'), 'message is longer than 2000 characters');
+  } finally { h.cleanup(); }
+});
+
 test('live finding (run 2): operator cancel descopes a vague item; the project still completes; audited', async () => {
   const h = makeHarness(demoBehaviour());
   try {

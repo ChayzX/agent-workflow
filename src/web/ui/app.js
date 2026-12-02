@@ -331,7 +331,21 @@ async function renderProject(id) {
     ], d.contextEfficiency)),
     'Activity': () => eventsTable(ev),
   };
-  view.replaceChildren(head, tabs, el('div', { id: 'tabpanel', role: 'tabpanel', 'aria-labelledby': `tab-${currentTab}` }, panels[currentTab]()));
+  const say = el('div', { class: 'panel' }, el('h3', {}, 'Message the team'),
+    el('form', { onsubmit: async (e) => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      const item = String(f.get('item') || '').trim().toUpperCase();
+      await api(`/api/projects/${id}/say`, { method: 'POST', body: { text: String(f.get('text') || ''), item: item || null } });
+      announce('Message queued for the team'); e.target.reset();
+    } },
+      el('label', { for: 'saytext' }, 'Decision or guidance (every later agent prompt includes it; it overrides earlier plans, never the security policies)'),
+      el('textarea', { id: 'saytext', name: 'text', required: true, maxlength: 2000 }),
+      el('label', { for: 'sayitem' }, 'Only for one work item (optional, e.g. W-077)'), el('input', { id: 'sayitem', name: 'item', pattern: '[A-Za-z]+-[0-9]+' }),
+      el('div', { class: 'actions' }, el('button', { type: 'submit' }, 'Send'))),
+    d.operatorNotes.length ? el('details', {}, el('summary', {}, `Sent messages (${d.operatorNotes.length})`),
+      el('ul', {}, d.operatorNotes.map((n) => el('li', {}, `${fmtTime(n.created_at)}${n.item ? ` [${n.item}]` : ''}: ${n.summary}`)))) : null);
+  view.replaceChildren(head, say, tabs, el('div', { id: 'tabpanel', role: 'tabpanel', 'aria-labelledby': `tab-${currentTab}` }, panels[currentTab]()));
 }
 
 function setApprovalCount(n) {
