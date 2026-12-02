@@ -80,6 +80,12 @@ switch (op) {
       writeFileSync(f, String(n));
       if (n === 2) { rmSync(leaseDir(l.id), { recursive: true, force: true }); fail('This lease has no local receipt; use status or destroy to inspect it'); }
     }
+    // Simulate one broken guest: the first VM that receives this item's workspace keeps failing (status still says running).
+    if (settings.brokenGuestFor && cmd.join(' ').includes(`work/${settings.brokenGuestFor}'.bundle`)) {
+      const f = join(state, `broken-${settings.brokenGuestFor}`);
+      if (!existsSync(f)) writeFileSync(f, l.id);
+      if (settings.brokenGuestAlways || readFileSync(f, 'utf8') === l.id) fail('Could not open the guest egress tunnel (ssh exit 255; see tunnel.log)');
+    }
     process.exit(runIn(join(leaseDir(l.id), 'root'), cmd.join(' ') || 'true'));
   }
   case 'gate': {

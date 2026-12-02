@@ -492,7 +492,14 @@ export class Supervisor {
           ctx.policy.request('provider_reauthentication', `Agent VMs cannot get ${route.provider} credentials: ${e.message}`, { requestedBy: 'supervisor', dedup: `vmcred:${route.provider}:${ctx.capacity.get(route.provider).failures}` });
           ctx.queue.release(task.id, this.instanceId, { status: 'queued', cls: 'auth', message: e.message, countAttempt: false, notBefore: ctx.clock.now() + 60_000, pin: null });
         } else {
-          ctx.queue.release(task.id, this.instanceId, { status: 'queued', cls: 'transient', message: `VM setup failed: ${(e as Error).message}`, countAttempt: true, notBefore: ctx.clock.now() + 30_000 });
+          // Bounded like the secret-scan case: release() does not check max_attempts.
+          const cur = ctx.queue.get(task.id);
+          if (cur && cur.attempts >= cur.max_attempts) {
+            ctx.queue.fail(task.id, this.instanceId, 'dead', 'task_failure', `VM setup failed: ${(e as Error).message}`);
+            ctx.events.emit('task.dead', `${task.kind} exhausted ${cur.attempts} attempt(s): VM setup kept failing`, { projectId: task.project_id, taskId: task.id, level: 'error' });
+          } else {
+            ctx.queue.release(task.id, this.instanceId, { status: 'queued', cls: 'transient', message: `VM setup failed: ${(e as Error).message}`, countAttempt: true, notBefore: ctx.clock.now() + 30_000 });
+          }
         }
         return;
       } finally {

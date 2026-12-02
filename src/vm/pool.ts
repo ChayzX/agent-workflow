@@ -37,6 +37,9 @@ export class VmWaitError extends Error {
   constructor(message: string, readonly retryMs: number) { super(message); this.name = 'VmWaitError'; }
 }
 /** The built-in secret scan found credentials in a workspace: nothing is exported; a task failure, not an auth problem. */
+/** devvm's message when the host is reachable but the guest's ssh transport is not (a raw exit 255 is host-unavailable). */
+const GUEST_TRANSPORT = /Could not open the guest egress tunnel|\(ssh exit 255\)/;
+
 export class VmSecretError extends Error {
   constructor(message: string) { super(message); this.name = 'VmSecretError'; }
 }
@@ -75,6 +78,8 @@ export class VmPool {
   /** The current outage notice was restored from before a restart (see recover()). */
   private restoredHold = false;
 
+  /** Pre-run ssh transport failures per lease (in memory: a restart just starts the count again). */
+  private transportFailures = new Map<string, number>();
   claim(id: string): void { this.inUse.set(id, (this.inUse.get(id) ?? 0) + 1); }
   release(id: string): void { const n = (this.inUse.get(id) ?? 1) - 1; if (n > 0) this.inUse.set(id, n); else this.inUse.delete(id); }
   busy(id: string): boolean { return this.inUse.has(id); }
@@ -269,10 +274,10 @@ export class VmPool {
       });
       const d = q(dir);
       const up = await this.call(['ssh', lease.id, '--', `set -e; umask 077; mkdir -p "$HOME"/${d}; cat > "$HOME"/${d}.bundle`], { stdin: createReadStream(bundle), timeoutMs: 15 * 60_000 });
-      if (up.code !== 0) return this.lost(lease, up, 'sending the workspace');
+      if (up.code !== 0) return this.lost(lease, up, 'sending the workspace', true);
       // Uncommitted state travels on stdin as well (it can be large: never on a command line).
       const pp = await this.call(['ssh', lease.id, '--', `umask 077; cat > "$HOME"/${d}.pending`], { stdin: pending, timeoutMs: 10 * 60_000 });
-      if (pp.code !== 0) return this.lost(lease, pp, 'sending uncommitted state');
+      if (pp.code !== 0) return this.lost(lease, pp, 'sending uncommitted state', true);
       const script = [
         'set -e', `cd "$HOME"/${d}`,
         `if [ ! -d .git ]; then git init -q . ; fi`,
@@ -289,7 +294,7 @@ export class VmPool {
         `rm -f "$HOME"/${d}.pending`,
       ].join('\n');
       const r = await this.call(['ssh', lease.id, '--', script], { timeoutMs: 10 * 60_000 });
-      if (r.code !== 0) return this.lost(lease, r, 'checking out the workspace');
+      if (r.code !== 0) return this.lost(lease, r, 'checking out the workspace', true);
       return head;
     } finally { rmSync(tmp, { recursive: true, force: true }); }
   }
@@ -354,7 +359,7 @@ export class VmPool {
   }
 
   /** The SSH step failed: tell an outage (wait) from a lost/expired lease (rebuild). */
-  private async lost(lease: LeaseRow, r: { code: number | null; stderr: string; unavailable: boolean }, what: string): Promise<never> {
+  private async lost(lease: LeaseRow, r: { code: number | null; stderr: string; unavailable: boolean }, what: string, beforeRun = false): Promise<never> {
     const st = await this.call(['status', lease.id], { timeoutMs: 60_000 });
     let phase = '';
     try { phase = JSON.parse(st.stdout).phase ?? ''; } catch { /* unknown */ }
@@ -364,6 +369,19 @@ export class VmPool {
       throw new VmWaitError(`VM lease lost while ${what}`, 0);
     }
     if (r.unavailable || st.unavailable) this.wait(`VM unreachable while ${what}`, r);
+    // Before the run, the host answered but devvm could not reach this guest (for example its egress tunnel times out). A second such failure on the same lease replaces it, unless another task is still using it;
+    // the task's attempt still counts, so a guest that breaks every time cannot loop. Never after a run (its result
+    // is in the guest), and a script failure (patch conflict, full disk) is a normal failure, not a broken guest.
+    if (beforeRun && GUEST_TRANSPORT.test(r.stderr) && st.code === 0 && (this.inUse.get(lease.id) ?? 0) <= 1) {
+      const n = (this.transportFailures.get(lease.id) ?? 0) + 1;
+      this.transportFailures.set(lease.id, n);
+      if (n >= 2) {
+        this.transportFailures.delete(lease.id);
+        this.setRow(lease.id, { status: 'destroying', error: `broken while ${what}` });
+        this.ctx.events.emit('vm.lease_broken', `VM ${lease.id.slice(0, 8)} failed twice while ${what} and will be replaced: ${r.stderr.slice(-200)}`, { level: 'warn', projectId: lease.project_id ?? undefined });
+        throw new Error(`VM ${lease.id.slice(0, 8)} broken while ${what}; a new one will be built`);
+      }
+    }
     throw new Error(`${what} in the VM failed (exit ${r.code}): ${r.stderr.slice(-300)}`);
   }
 
