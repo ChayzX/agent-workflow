@@ -269,10 +269,10 @@ export class VmPool {
       });
       const d = q(dir);
       const up = await this.call(['ssh', lease.id, '--', `set -e; umask 077; mkdir -p "$HOME"/${d}; cat > "$HOME"/${d}.bundle`], { stdin: createReadStream(bundle), timeoutMs: 15 * 60_000 });
-      if (up.code !== 0) return this.lost(lease, up, 'sending the workspace');
+      if (up.code !== 0) return this.lost(lease, up, 'sending the workspace', true);
       // Uncommitted state travels on stdin as well (it can be large: never on a command line).
       const pp = await this.call(['ssh', lease.id, '--', `umask 077; cat > "$HOME"/${d}.pending`], { stdin: pending, timeoutMs: 10 * 60_000 });
-      if (pp.code !== 0) return this.lost(lease, pp, 'sending uncommitted state');
+      if (pp.code !== 0) return this.lost(lease, pp, 'sending uncommitted state', true);
       const script = [
         'set -e', `cd "$HOME"/${d}`,
         `if [ ! -d .git ]; then git init -q . ; fi`,
@@ -289,7 +289,7 @@ export class VmPool {
         `rm -f "$HOME"/${d}.pending`,
       ].join('\n');
       const r = await this.call(['ssh', lease.id, '--', script], { timeoutMs: 10 * 60_000 });
-      if (r.code !== 0) return this.lost(lease, r, 'checking out the workspace');
+      if (r.code !== 0) return this.lost(lease, r, 'checking out the workspace', true);
       return head;
     } finally { rmSync(tmp, { recursive: true, force: true }); }
   }
@@ -354,7 +354,7 @@ export class VmPool {
   }
 
   /** The SSH step failed: tell an outage (wait) from a lost/expired lease (rebuild). */
-  private async lost(lease: LeaseRow, r: { code: number | null; stderr: string; unavailable: boolean }, what: string): Promise<never> {
+  private async lost(lease: LeaseRow, r: { code: number | null; stderr: string; unavailable: boolean }, what: string, beforeRun = false): Promise<never> {
     const st = await this.call(['status', lease.id], { timeoutMs: 60_000 });
     let phase = '';
     try { phase = JSON.parse(st.stdout).phase ?? ''; } catch { /* unknown */ }
@@ -364,6 +364,13 @@ export class VmPool {
       throw new VmWaitError(`VM lease lost while ${what}`, 0);
     }
     if (r.unavailable || st.unavailable) this.wait(`VM unreachable while ${what}`, r);
+    // Before the run, the host answered but this guest failed (for example its egress tunnel times out): reusing it
+    // would retry forever, so replace it unless another task is still using it. Never after a run (its result is there).
+    if (beforeRun && st.code === 0 && (this.inUse.get(lease.id) ?? 0) <= 1) {
+      this.setRow(lease.id, { status: 'destroying', error: `broken while ${what}` });
+      this.ctx.events.emit('vm.lease_broken', `VM ${lease.id.slice(0, 8)} failed while ${what} and will be replaced: ${r.stderr.slice(-200)}`, { level: 'warn', projectId: lease.project_id ?? undefined });
+      throw new VmWaitError(`VM ${lease.id.slice(0, 8)} broken while ${what}; a new one will be built`, 0);
+    }
     throw new Error(`${what} in the VM failed (exit ${r.code}): ${r.stderr.slice(-300)}`);
   }
 

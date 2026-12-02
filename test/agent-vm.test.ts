@@ -134,6 +134,25 @@ test('agent VMs: a lease lost mid-item is rebuilt from checkpoints (new generati
   } finally { h.cleanup(); }
 });
 
+test('agent VMs: a guest that keeps failing before the run is replaced, not retried forever', async () => {
+  const fake = installFake();
+  fake.setMode({ brokenGuestFor: 'W-001' });
+  const h = vmHarness(fake);
+  try {
+    await h.sup.start();
+    const p0 = newDemoProject(h, DEMO_GOAL);
+    const p = await drive(h, done, p0.id, { maxTicks: 900, stepMs: 10_000 });
+    await h.sup.stop(10);
+    assert.equal(p.status, 'completed', p.status_reason ?? '');
+    assert.ok(h.ctx.db.get("SELECT 1 FROM events WHERE type='vm.lease_broken'"));
+    const w1 = h.ctx.db.get<{ id: string }>("SELECT id FROM work_items WHERE key='W-001'")!;
+    const gens = h.ctx.db.all<{ status: string }>('SELECT status FROM vm_leases WHERE work_item_id=? ORDER BY generation', w1.id);
+    assert.ok(gens.length >= 2 && gens[0].status === 'gone', `replaced: ${JSON.stringify(gens)}`);
+    const worst = h.ctx.db.get<{ n: number }>('SELECT MAX(attempts) AS n FROM tasks WHERE work_item_id=?', w1.id)!.n;
+    assert.ok(worst <= 2, `no retry loop: ${worst}`);
+  } finally { h.cleanup(); }
+});
+
 test('agent VMs: TTL is renewed while in use; an expired lease is marked lost; crashed provisioning is reaped at start', async () => {
   const fake = installFake();
   const h = vmHarness(fake, (c) => { c.vm.agent.ttlMinutes = 60; c.vm.agent.renewBeforeMin = 30; });
