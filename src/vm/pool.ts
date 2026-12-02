@@ -38,7 +38,8 @@ export class VmWaitError extends Error {
 }
 /** The built-in secret scan found credentials in a workspace: nothing is exported; a task failure, not an auth problem. */
 /** devvm's message when the host is reachable but the guest's ssh transport is not (a raw exit 255 is host-unavailable). */
-const GUEST_TRANSPORT = /Could not open the guest egress tunnel|\(ssh exit 255\)/;
+// Anchored to devvm's own error line, so a file path echoed by git (agent-controlled) cannot match.
+export const GUEST_TRANSPORT = /^devvm: Could not open the guest egress tunnel \(ssh exit \d+;/m;
 
 export class VmSecretError extends Error {
   constructor(message: string) { super(message); this.name = 'VmSecretError'; }
@@ -295,6 +296,7 @@ export class VmPool {
       ].join('\n');
       const r = await this.call(['ssh', lease.id, '--', script], { timeoutMs: 10 * 60_000 });
       if (r.code !== 0) return this.lost(lease, r, 'checking out the workspace', true);
+      this.transportFailures.delete(lease.id); // a good sync resets the count: only consecutive failures replace a guest
       return head;
     } finally { rmSync(tmp, { recursive: true, force: true }); }
   }
