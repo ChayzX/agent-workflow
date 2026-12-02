@@ -14,6 +14,7 @@ import { drive, makeHarness, newDemoProject, type Harness } from './support/harn
 import { EgressProxy, hostDecision, isInternalAddress } from '../src/vm/egress-proxy.js';
 import { json } from '../src/core/db.js';
 import type { Config } from '../src/core/config.js';
+import { GUEST_TRANSPORT } from '../src/vm/pool.js';
 
 const REPO = process.cwd();
 const GH_TOKEN = 'ghp_' + 'Q'.repeat(36);
@@ -569,4 +570,11 @@ test('agent VMs (live finding): an idle work VM is released while its item waits
     await pool.reconcile({ runnableWork: true });
     assert.equal(st(kept.id), 'ready', 'an implementing item keeps its VM');
   } finally { h.cleanup(); }
+});
+
+test('agent VMs: only devvm\'s own guest-transport line counts as a broken guest', () => {
+  assert.ok(GUEST_TRANSPORT.test('devvm: Could not open the guest egress tunnel (ssh exit 255; see /x/tunnel.log)'));
+  assert.ok(GUEST_TRANSPORT.test('some output\ndevvm: Could not open the guest egress tunnel (ssh exit 1; see /x/tunnel.log)'));
+  assert.ok(!GUEST_TRANSPORT.test('error: patch failed: devvm: Could not open the guest egress tunnel (ssh exit 255; x:1'), 'an agent-chosen path inside a git error');
+  assert.ok(!GUEST_TRANSPORT.test('error: (ssh exit 255): patch does not apply'));
 });
