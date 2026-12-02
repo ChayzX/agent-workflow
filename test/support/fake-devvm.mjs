@@ -84,7 +84,7 @@ switch (op) {
     if (settings.brokenGuestFor && cmd.join(' ').includes(`work/${settings.brokenGuestFor}'.bundle`)) {
       const f = join(state, `broken-${settings.brokenGuestFor}`);
       if (!existsSync(f)) writeFileSync(f, l.id);
-      if (readFileSync(f, 'utf8') === l.id) fail('Could not open the guest egress tunnel (ssh exit 255)');
+      if (settings.brokenGuestAlways || readFileSync(f, 'utf8') === l.id) fail('Could not open the guest egress tunnel (ssh exit 255; see tunnel.log)');
     }
     process.exit(runIn(join(leaseDir(l.id), 'root'), cmd.join(' ') || 'true'));
   }

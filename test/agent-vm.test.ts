@@ -149,7 +149,25 @@ test('agent VMs: a guest that keeps failing before the run is replaced, not retr
     const gens = h.ctx.db.all<{ status: string }>('SELECT status FROM vm_leases WHERE work_item_id=? ORDER BY generation', w1.id);
     assert.ok(gens.length >= 2 && gens[0].status === 'gone', `replaced: ${JSON.stringify(gens)}`);
     const worst = h.ctx.db.get<{ n: number }>('SELECT MAX(attempts) AS n FROM tasks WHERE work_item_id=?', w1.id)!.n;
-    assert.ok(worst <= 2, `no retry loop: ${worst}`);
+    assert.ok(worst <= 3, `no retry loop: ${worst}`);
+  } finally { h.cleanup(); }
+});
+
+test('agent VMs: when every new guest is broken too, the task dies after max_attempts instead of looping', async () => {
+  const fake = installFake();
+  fake.setMode({ brokenGuestFor: 'W-001', brokenGuestAlways: true });
+  const h = vmHarness(fake);
+  try {
+    await h.sup.start();
+    const p0 = newDemoProject(h, DEMO_GOAL);
+    const dead = () => h.ctx.db.get<{ attempts: number; max_attempts: number }>("SELECT t.attempts, t.max_attempts FROM tasks t JOIN work_items w ON w.id=t.work_item_id WHERE w.key='W-001' AND t.status='dead'");
+    await drive(h, (p) => done(p) || !!dead(), p0.id, { maxTicks: 900, stepMs: 10_000 });
+    await h.sup.stop(10);
+    const d = dead();
+    assert.ok(d, 'the task is dead');
+    assert.ok(d!.attempts <= d!.max_attempts + 1, `bounded: ${JSON.stringify(d)}`);
+    const n = h.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM vm_leases v JOIN work_items w ON w.id=v.work_item_id WHERE w.key='W-001'")!.n;
+    assert.ok(n <= 3, `bounded VM rebuilds: ${n}`);
   } finally { h.cleanup(); }
 });
 

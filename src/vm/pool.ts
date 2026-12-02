@@ -37,6 +37,9 @@ export class VmWaitError extends Error {
   constructor(message: string, readonly retryMs: number) { super(message); this.name = 'VmWaitError'; }
 }
 /** The built-in secret scan found credentials in a workspace: nothing is exported; a task failure, not an auth problem. */
+/** devvm's message when the host is reachable but the guest's ssh transport is not (a raw exit 255 is host-unavailable). */
+const GUEST_TRANSPORT = /Could not open the guest egress tunnel|\(ssh exit 255\)/;
+
 export class VmSecretError extends Error {
   constructor(message: string) { super(message); this.name = 'VmSecretError'; }
 }
@@ -75,6 +78,8 @@ export class VmPool {
   /** The current outage notice was restored from before a restart (see recover()). */
   private restoredHold = false;
 
+  /** Pre-run ssh transport failures per lease (in memory: a restart just starts the count again). */
+  private transportFailures = new Map<string, number>();
   claim(id: string): void { this.inUse.set(id, (this.inUse.get(id) ?? 0) + 1); }
   release(id: string): void { const n = (this.inUse.get(id) ?? 1) - 1; if (n > 0) this.inUse.set(id, n); else this.inUse.delete(id); }
   busy(id: string): boolean { return this.inUse.has(id); }
@@ -364,12 +369,18 @@ export class VmPool {
       throw new VmWaitError(`VM lease lost while ${what}`, 0);
     }
     if (r.unavailable || st.unavailable) this.wait(`VM unreachable while ${what}`, r);
-    // Before the run, the host answered but this guest failed (for example its egress tunnel times out): reusing it
-    // would retry forever, so replace it unless another task is still using it. Never after a run (its result is there).
-    if (beforeRun && st.code === 0 && (this.inUse.get(lease.id) ?? 0) <= 1) {
-      this.setRow(lease.id, { status: 'destroying', error: `broken while ${what}` });
-      this.ctx.events.emit('vm.lease_broken', `VM ${lease.id.slice(0, 8)} failed while ${what} and will be replaced: ${r.stderr.slice(-200)}`, { level: 'warn', projectId: lease.project_id ?? undefined });
-      throw new VmWaitError(`VM ${lease.id.slice(0, 8)} broken while ${what}; a new one will be built`, 0);
+    // Before the run, the host answered but devvm could not reach this guest (for example its egress tunnel times out). A second such failure on the same lease replaces it, unless another task is still using it;
+    // the task's attempt still counts, so a guest that breaks every time cannot loop. Never after a run (its result
+    // is in the guest), and a script failure (patch conflict, full disk) is a normal failure, not a broken guest.
+    if (beforeRun && GUEST_TRANSPORT.test(r.stderr) && st.code === 0 && (this.inUse.get(lease.id) ?? 0) <= 1) {
+      const n = (this.transportFailures.get(lease.id) ?? 0) + 1;
+      this.transportFailures.set(lease.id, n);
+      if (n >= 2) {
+        this.transportFailures.delete(lease.id);
+        this.setRow(lease.id, { status: 'destroying', error: `broken while ${what}` });
+        this.ctx.events.emit('vm.lease_broken', `VM ${lease.id.slice(0, 8)} failed twice while ${what} and will be replaced: ${r.stderr.slice(-200)}`, { level: 'warn', projectId: lease.project_id ?? undefined });
+        throw new Error(`VM ${lease.id.slice(0, 8)} broken while ${what}; a new one will be built`);
+      }
     }
     throw new Error(`${what} in the VM failed (exit ${r.code}): ${r.stderr.slice(-300)}`);
   }
