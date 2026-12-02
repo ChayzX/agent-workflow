@@ -11,7 +11,7 @@ export interface ProviderConfig {
   command: string;
   maxConcurrent: number;
   timeoutSec: number;
-  models: Record<Complexity, string | null>;     // null → provider default model
+  models: Record<Complexity, string | null> & { escalation?: string | null }; // null → provider default; escalation: last resort only
   effort: Record<Complexity, string | null>;     // claude --effort / codex model_reasoning_effort
   envPassthrough: string[];                       // extra env var names agents may see
   allowApiKeyBilling: boolean;                    // must be explicitly authorized

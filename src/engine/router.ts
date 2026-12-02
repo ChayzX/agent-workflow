@@ -46,6 +46,12 @@ export class Router {
     return (t.kind === 'remediate' && Number(input.round ?? 0) < 2) || t.kind === 'verify_fix';
   }
 
+  /** Last-resort work: re-implementation after a root-cause investigation, or a third or later remediation round. */
+  private escalated(t: TaskRow): boolean {
+    const input = json<{ round?: number; escalated?: boolean }>(t.input, {});
+    return input.escalated === true || (t.kind === 'remediate' && Number(input.round ?? 0) >= 3);
+  }
+
   private slotFree(p: ProviderId): boolean {
     const pc = this.cfg.providers[p];
     if (!pc) return false;
@@ -59,6 +65,9 @@ export class Router {
   /** Choose a model for the complexity tier, downgrading only when the task is not security-critical. */
   private pickModel(p: ProviderId, c: Complexity, t: TaskRow): { model: string | null; effort: string | null } | null {
     const pc = this.cfg.providers[p]!;
+    // The escalation model (if configured) is a last resort: only for work that already failed on the high tier.
+    const esc = pc.models.escalation;
+    if (esc && c === 'high' && this.escalated(t) && !this.capacity.modelLimited(p, esc)) return { model: esc, effort: pc.effort.high };
     // A model-limited tier falls back upward only (a medium task never drops to the low tier), and the task takes the
     // effort of the tier it actually runs on. High-tier and security reviews never change tier.
     const tiers: Complexity[] = c === 'low' ? ['low', 'medium'] : c === 'medium' ? ['medium', 'high'] : ['high'];

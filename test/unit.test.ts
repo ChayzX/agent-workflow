@@ -506,3 +506,21 @@ test('router: routine remediation and non-security fix verification use the medi
   assert.deepEqual(pick(dt), { model: 'opus', effort: 'high' }, 'medium falls back up with the effort of the tier it runs on');
   limited.add('opus'); assert.equal(pick(dt), null, 'a medium task waits rather than drop to the low tier');
 });
+
+test('router: the escalation model is a last resort only (post-investigation rework, remediation round 3+)', () => {
+  const cfg = defaultConfig();
+  cfg.providers.codex!.models = { low: 'small', medium: 'std', high: 'std', escalation: 'big' };
+  const limited = new Set<string>();
+  const r = new Router(cfg, new Map(), { modelLimited: (_p: string, m: string) => limited.has(m) } as never, null as never);
+  const pick = (t: object) => (r as unknown as { pickModel(p: string, c: string, t: object): { model: string } | null }).pickModel('codex', r.effectiveComplexity(t as never), t)?.model;
+  const t = (kind: string, input: object, complexity = 'high') => ({ kind, role: 'backend_engineer', input: JSON.stringify({ security: false, ...input }), complexity });
+  assert.equal(pick(t('implement', {})), 'std', 'regular high work never uses it');
+  assert.equal(pick(t('investigate', {})), 'std');
+  assert.equal(pick(t('implement', { escalated: true })), 'big', 'rework after investigation');
+  assert.equal(pick(t('remediate', { round: 2 })), 'std');
+  assert.equal(pick(t('remediate', { round: 3 })), 'big', 'third remediation round');
+  assert.equal(pick(t('implement', { escalated: true }, 'medium')), 'std', 'only from the high tier');
+  limited.add('big'); assert.equal(pick(t('remediate', { round: 3 })), 'std', 'falls back to the high tier when limited');
+  const claude = new Router(defaultConfig(), new Map(), { modelLimited: () => false } as never, null as never);
+  assert.equal((claude as unknown as { pickModel(p: string, c: string, t: object): { model: string } | null }).pickModel('claude', 'high', t('implement', { escalated: true }))?.model, 'opus', 'no escalation model: high tier');
+});
