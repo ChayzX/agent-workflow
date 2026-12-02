@@ -22,6 +22,7 @@ import { renderSections } from '../src/engine/context.js';
 import { SCHEMAS } from '../src/engine/schemas.js';
 import { demoPlan } from './support/scenario.js';
 import { EventLog } from '../src/core/events.js';
+import { Router } from '../src/engine/router.js';
 
 const FIX = join(process.cwd(), 'test', 'fixtures');
 const tmp = () => mkdtempSync(join(tmpdir(), 'orch-unit-'));
@@ -467,4 +468,28 @@ test('local text tasks (#89): claude mode none disables every tool; only opted-i
     cfg.vm.localTextTasks = [bad];
     assert.throws(() => validateConfig(cfg), /vm.localTextTasks may only list/, bad);
   }
+});
+
+test('router: routine remediation and non-security fix verification use the medium tier; security and later rounds keep theirs', () => {
+  const r = new Router(defaultConfig(), new Map(), null as never, null as never);
+  const c = (kind: string, role: string, input: object, complexity = 'high') => r.effectiveComplexity({ kind, role, input: JSON.stringify(input), complexity } as never);
+  assert.equal(c('remediate', 'backend_engineer', { round: 1, security: false }), 'medium');
+  assert.equal(c('remediate', 'backend_engineer', { round: 2, security: false }), 'high');
+  assert.equal(c('remediate', 'backend_engineer', { round: 1, security: true }), 'high', 'security findings keep their tier');
+  assert.equal(c('remediate', 'backend_engineer', { round: 1 }), 'high', 'tasks queued before the flag existed keep their tier');
+  assert.equal(c('verify_fix', 'code_reviewer', { security: false }), 'medium');
+  assert.equal(c('verify_fix', 'code_reviewer', { security: true }), 'high');
+  assert.equal(c('verify_fix', 'security_engineer', { security: false }), 'high');
+  assert.equal(c('implement', 'backend_engineer', {}), 'high');
+  assert.equal(c('security_review', 'security_engineer', {}, 'low'), 'high');
+  assert.equal(c('remediate', 'backend_engineer', { round: 1, security: false }, 'low'), 'low');
+  // A lowered task falls back up to the high tier, never down to the low one.
+  const limited = new Set<string>();
+  const cap = { modelLimited: (_p: string, m: string) => limited.has(m) };
+  const r2 = new Router(defaultConfig(), new Map(), cap as never, null as never);
+  const pick = (t: object) => (r2 as unknown as { pickModel(p: string, c: string, t: object): { model: string } | null }).pickModel('claude', r2.effectiveComplexity(t as never), t);
+  const vt = { kind: 'verify_fix', role: 'code_reviewer', input: JSON.stringify({ security: false }), complexity: 'high' };
+  assert.equal(pick(vt)?.model, 'sonnet');
+  limited.add('sonnet'); assert.equal(pick(vt)?.model, 'opus');
+  limited.add('opus'); assert.equal(pick(vt), null, 'never haiku');
 });

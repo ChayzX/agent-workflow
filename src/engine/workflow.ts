@@ -404,10 +404,17 @@ export class Workflow {
     const agent = fresh ? this.team.ensureAgent(p.id, w.role, { exclude: w.implementer_agent_id ? [w.implementer_agent_id] : [] }) : (w.implementer_agent_id ? this.store.agent(w.implementer_agent_id)! : this.team.ensureAgent(p.id, w.role));
     const t = this.ensureFamily({
       projectId: p.id, kind: 'remediate', role: w.role, agentId: agent.id, workItemId: w.id, idempotencyKey: `remed:${w.id}:e${this.epoch(w, 'remediation')}`,
-      input: { round: w.remediation_rounds, reason: w.status_reason, ...data }, complexity: w.remediation_rounds >= 2 ? 'high' : w.complexity, priority: w.priority,
+      input: { round: w.remediation_rounds, reason: w.status_reason, ...data, security: this.securityWork(p, w) }, complexity: w.remediation_rounds >= 2 ? 'high' : w.complexity, priority: w.priority,
       excludeProviders: fresh && w.implementer_provider ? [w.implementer_provider] : [], workspacePath: this.ws(p).wtPath(w.key),
     });
     if (!t) this.requestInvestigation(p, w, 'remediation task repeatedly failed or was cancelled');
+  }
+
+  /** Security-owned item or an open finding raised by a security reviewer: its fix and verification keep their model tier. */
+  private securityWork(p: ProjectRow, w: WorkItemRow): boolean {
+    if (w.role === 'security_engineer') return true;
+    return this.store.findings(p.id, { workItemId: w.id, statuses: ['open', 'fixed_claimed'] })
+      .some((f) => !!f.reviewer_agent_id && this.store.agent(f.reviewer_agent_id)?.role === 'security_engineer');
   }
 
   private ensureReviews(p: ProjectRow, w: WorkItemRow): void {
@@ -422,7 +429,7 @@ export class Workflow {
       const reviewerId = blockingOpen[0]!.reviewer_agent_id;
       const reviewer = reviewerId && !excludeAgents.includes(reviewerId) ? this.store.agent(reviewerId)! : this.team.ensureAgent(p.id, 'code_reviewer', { exclude: excludeAgents });
       escalate(this.ensureFamily({ projectId: p.id, kind: 'verify_fix', role: reviewer.role, agentId: reviewer.id, workItemId: w.id, idempotencyKey: fam('verify'),
-        input: { head, findingIds: blockingOpen.map((f) => f.id), since: blockingOpen[0]!.commit_sha }, readOnly: true, excludeAgents, excludeProviders, complexity: w.complexity, priority: w.priority }), 'verify_fix');
+        input: { head, findingIds: blockingOpen.map((f) => f.id), since: blockingOpen[0]!.commit_sha, security: this.securityWork(p, w) }, readOnly: true, excludeAgents, excludeProviders, complexity: w.complexity, priority: w.priority }), 'verify_fix');
       return;
     }
     if (this.ctx.queue.latestByPrefix(fam('review'))) {

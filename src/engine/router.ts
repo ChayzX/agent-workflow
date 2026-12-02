@@ -22,7 +22,16 @@ export class Router {
   effectiveComplexity(t: TaskRow): Complexity {
     const esc = ESCALATE[t.kind];
     const rank = { low: 0, medium: 1, high: 2 } as const;
-    return esc && rank[esc] > rank[t.complexity] ? esc : t.complexity;
+    const c = esc && rank[esc] > rank[t.complexity] ? esc : t.complexity;
+    return c === 'high' && this.routine(t) ? 'medium' : c;
+  }
+
+  /** Routine follow-ups run on the medium tier (cheaper model): the first remediation round (round 2+ keeps the item's
+   *  tier) and fix verification, unless the item or an open finding is security work (input.security). */
+  private routine(t: TaskRow): boolean {
+    const input = json<{ round?: number; security?: boolean }>(t.input, {});
+    if (input.security !== false || t.role === 'security_engineer') return false;
+    return (t.kind === 'remediate' && Number(input.round ?? 0) < 2) || t.kind === 'verify_fix';
   }
 
   private slotFree(p: ProviderId): boolean {
@@ -38,11 +47,13 @@ export class Router {
   /** Choose a model for the complexity tier, downgrading only when the task is not security-critical. */
   private pickModel(p: ProviderId, c: Complexity, t: TaskRow): { model: string | null; effort: string | null } | null {
     const pc = this.cfg.providers[p]!;
-    const tiers: Complexity[] = c === 'high' ? ['high', 'medium'] : c === 'medium' ? ['medium', 'high', 'low'] : ['low', 'medium'];
+    // A task lowered from high never drops to the low tier, and takes the effort of the tier it actually runs on.
+    const lowered = c === 'medium' && this.routine(t);
+    const tiers: Complexity[] = c === 'high' ? ['high', 'medium'] : lowered ? ['medium', 'high'] : c === 'medium' ? ['medium', 'high', 'low'] : ['low', 'medium'];
     const allowDowngrade = t.kind !== 'security_review' && c !== 'high';
     for (const tier of allowDowngrade ? tiers : [c]) {
       const m = pc.models[tier];
-      if (!m || !this.capacity.modelLimited(p, m)) return { model: m, effort: pc.effort[c] };
+      if (!m || !this.capacity.modelLimited(p, m)) return { model: m, effort: pc.effort[lowered ? tier : c] };
     }
     return null;
   }
