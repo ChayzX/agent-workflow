@@ -33,6 +33,8 @@ export class Router {
     const rule = TIER[t.kind] ?? 'item';
     if (rule === 'item') return t.complexity;
     if (rule === 'routine') return t.complexity === 'high' && this.routine(t) ? 'medium' : t.complexity;
+    // A security engineer's debate positions can block a decision on security grounds: keep them on the high tier.
+    if (t.kind.startsWith('debate_') && t.role === 'security_engineer') return 'high';
     return rule;
   }
 

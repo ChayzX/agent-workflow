@@ -488,6 +488,7 @@ test('router: routine remediation and non-security fix verification use the medi
   assert.equal(c('plan', 'engineering_director', {}, 'low'), 'high');
   assert.equal(c('debate_propose', 'software_architect', {}), 'medium');
   assert.equal(c('debate_decide', 'engineering_director', {}, 'medium'), 'high');
+  assert.equal(c('debate_evaluate', 'security_engineer', {}, 'medium'), 'high', 'security positions stay high');
   assert.equal(c('review', 'code_reviewer', {}, 'medium'), 'medium');
   assert.equal(c('implement', 'backend_engineer', {}, 'low'), 'low');
   assert.equal(c('answer', 'backend_engineer', {}, 'high'), 'medium');
