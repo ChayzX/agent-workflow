@@ -746,7 +746,7 @@ export class Workflow {
     const key = this.store.nextKey(p.id, 'F');
     const w = this.store.createWorkItem(p.id, {
       key, type: 'defect', title: d.title, description: `${d.description}\n\nSeverity: ${d.severity}. Source: ${d.source}.`, acceptance: d.acceptance.length ? d.acceptance : ['The defect is fixed and covered by a regression test'],
-      requirement_keys: d.requirementKeys ?? [], depends_on: [], paths: d.paths, role: d.role ?? guessRole(d.paths), complexity: SEVERITY_RANK[d.severity as Severity] >= 3 ? 'high' : 'medium',
+      requirement_keys: d.requirementKeys ?? [], depends_on: [], paths: d.paths, role: d.role ?? guessRole(d.paths), complexity: SEVERITY_RANK[d.severity as Severity] >= 4 ? 'high' : 'medium', // severity is not difficulty: only critical defects start on the high tier
       priority: SEVERITY_RANK[d.severity as Severity] >= 3 ? 0 : 1, milestone: 'Remediation', source: d.source,
     });
     for (const rk of d.requirementKeys ?? []) this.store.setRequirementStatus(p.id, rk, 'open');
