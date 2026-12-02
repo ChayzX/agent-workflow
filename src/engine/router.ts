@@ -22,7 +22,12 @@ export class Router {
   effectiveComplexity(t: TaskRow): Complexity {
     const esc = ESCALATE[t.kind];
     const rank = { low: 0, medium: 1, high: 2 } as const;
-    return esc && rank[esc] > rank[t.complexity] ? esc : t.complexity;
+    const c = esc && rank[esc] > rank[t.complexity] ? esc : t.complexity;
+    // Routine follow-ups run on the medium tier (cheaper model): early remediation rounds (round 2+ keeps the item's
+    // tier) and non-security fix verification. Security work and the first implementation keep their tier.
+    const routine = (t.kind === 'remediate' && Number(json<{ round?: number }>(t.input, {}).round ?? 0) < 2)
+      || (t.kind === 'verify_fix' && t.role !== 'security_engineer');
+    return routine && c === 'high' ? 'medium' : c;
   }
 
   private slotFree(p: ProviderId): boolean {
