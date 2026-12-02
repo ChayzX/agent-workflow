@@ -483,6 +483,14 @@ test('router: routine remediation and non-security fix verification use the medi
   assert.equal(c('implement', 'backend_engineer', {}), 'high');
   assert.equal(c('security_review', 'security_engineer', {}, 'low'), 'high');
   assert.equal(c('remediate', 'backend_engineer', { round: 1, security: false }, 'low'), 'low');
+  // Per-kind policy: strategic and security work is high, debate rounds medium, implementation and review follow the item.
+  assert.equal(c('investigate', 'software_architect', {}, 'medium'), 'high');
+  assert.equal(c('plan', 'engineering_director', {}, 'low'), 'high');
+  assert.equal(c('debate_propose', 'software_architect', {}), 'medium');
+  assert.equal(c('debate_decide', 'engineering_director', {}, 'medium'), 'high');
+  assert.equal(c('review', 'code_reviewer', {}, 'medium'), 'medium');
+  assert.equal(c('implement', 'backend_engineer', {}, 'low'), 'low');
+  assert.equal(c('answer', 'backend_engineer', {}, 'high'), 'medium');
   // A lowered task falls back up to the high tier, never down to the low one.
   const limited = new Set<string>();
   const cap = { modelLimited: (_p: string, m: string) => limited.has(m) };
@@ -492,4 +500,8 @@ test('router: routine remediation and non-security fix verification use the medi
   assert.equal(pick(vt)?.model, 'sonnet');
   limited.add('sonnet'); assert.equal(pick(vt)?.model, 'opus');
   limited.add('opus'); assert.equal(pick(vt), null, 'never haiku');
+  limited.clear(); limited.add('sonnet');
+  const dt = { kind: 'debate_propose', role: 'software_architect', input: '{}', complexity: 'high' };
+  assert.deepEqual(pick(dt), { model: 'opus', effort: 'high' }, 'medium falls back up with the effort of the tier it runs on');
+  limited.add('opus'); assert.equal(pick(dt), null, 'a medium task waits rather than drop to the low tier');
 });

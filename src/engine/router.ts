@@ -11,23 +11,33 @@ export type RouteDecision =
   | { provider: ProviderId; model: string | null; effort: string | null; resume: boolean; note?: string }
   | { wait: string; until?: number | null };
 
-const ESCALATE: Partial<Record<TaskRow['kind'], Complexity>> = {
-  plan: 'high', security_review: 'high', debate_decide: 'high', investigate: 'high', completion_audit: 'high',
+/**
+ * Model tier for each task kind. Each provider maps tiers to its own models (config providers.<id>.models), so this
+ * table says what kind of thinking a task needs, not which model runs it.
+ * - a tier: always that tier, whatever the item's complexity.
+ * - 'item': the complexity stored on the task (the work item's, or a deliberate escalation such as after investigation).
+ * - 'routine': the stored complexity capped at medium, unless it is security work or a late remediation round.
+ */
+const TIER: Record<TaskRow['kind'], Complexity | 'item' | 'routine'> = {
+  plan: 'high', debate_decide: 'high', investigate: 'high', completion_audit: 'high', security_review: 'high',
+  debate_propose: 'medium', debate_evaluate: 'medium', debate_rebut: 'medium', debate_final: 'medium',
   integration_audit: 'medium', answer: 'medium',
+  implement: 'item', review: 'item',
+  remediate: 'routine', verify_fix: 'routine',
 };
 
 export class Router {
   constructor(private cfg: Config, private adapters: Map<string, ProviderAdapter>, private capacity: CapacityManager, private queue: TaskQueue) {}
 
   effectiveComplexity(t: TaskRow): Complexity {
-    const esc = ESCALATE[t.kind];
-    const rank = { low: 0, medium: 1, high: 2 } as const;
-    const c = esc && rank[esc] > rank[t.complexity] ? esc : t.complexity;
-    return c === 'high' && this.routine(t) ? 'medium' : c;
+    const rule = TIER[t.kind] ?? 'item';
+    if (rule === 'item') return t.complexity;
+    if (rule === 'routine') return t.complexity === 'high' && this.routine(t) ? 'medium' : t.complexity;
+    return rule;
   }
 
-  /** Routine follow-ups run on the medium tier (cheaper model): the first remediation round (round 2+ keeps the item's
-   *  tier) and fix verification, unless the item or an open finding is security work (input.security). */
+  /** Routine follow-ups: the first remediation round (round 2+ keeps the item's tier) and fix verification, unless the
+   *  item or an open finding is security work (input.security; tasks without the flag keep their tier). */
   private routine(t: TaskRow): boolean {
     const input = json<{ round?: number; security?: boolean }>(t.input, {});
     if (input.security !== false || t.role === 'security_engineer') return false;
@@ -47,13 +57,12 @@ export class Router {
   /** Choose a model for the complexity tier, downgrading only when the task is not security-critical. */
   private pickModel(p: ProviderId, c: Complexity, t: TaskRow): { model: string | null; effort: string | null } | null {
     const pc = this.cfg.providers[p]!;
-    // A task lowered from high never drops to the low tier, and takes the effort of the tier it actually runs on.
-    const lowered = c === 'medium' && this.routine(t);
-    const tiers: Complexity[] = c === 'high' ? ['high', 'medium'] : lowered ? ['medium', 'high'] : c === 'medium' ? ['medium', 'high', 'low'] : ['low', 'medium'];
-    const allowDowngrade = t.kind !== 'security_review' && c !== 'high';
-    for (const tier of allowDowngrade ? tiers : [c]) {
+    // A model-limited tier falls back upward only (a medium task never drops to the low tier), and the task takes the
+    // effort of the tier it actually runs on. High-tier and security reviews never change tier.
+    const tiers: Complexity[] = c === 'low' ? ['low', 'medium'] : c === 'medium' ? ['medium', 'high'] : ['high'];
+    for (const tier of t.kind === 'security_review' ? [c] : tiers) {
       const m = pc.models[tier];
-      if (!m || !this.capacity.modelLimited(p, m)) return { model: m, effort: pc.effort[lowered ? tier : c] };
+      if (!m || !this.capacity.modelLimited(p, m)) return { model: m, effort: pc.effort[tier] };
     }
     return null;
   }
