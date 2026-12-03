@@ -233,10 +233,29 @@ export class Workflow {
     if (!this.store.transition(w.id, ['blocked'], target, { remediation_rounds: 0 }, `unblocked by ${by}: ${note}`.slice(0, 500))) return 'state changed concurrently; retry';
     for (const rk of json<string[]>(w.requirement_keys, [])) if (this.store.requirement(p.id, rk)?.status === 'blocked') this.store.setRequirementStatus(p.id, rk, 'open', [{ unblocked: w.key, by }], null);
     this.store.checkpoint({ projectId: p.id, workItemId: w.id, kind: 'operator_unblock', summary: `Operator guidance: ${note}` });
-    this.ctx.events.audit(by, 'workitem.unblock', { projectId: p.id, target: w.key, detail: { note } });
-    this.ctx.events.emit('workitem.unblocked', `${w.key} unblocked by ${by}: ${note}`, { projectId: p.id });
+    const released = this.releaseDependents(p, w.key, by);
+    this.ctx.events.audit(by, 'workitem.unblock', { projectId: p.id, target: w.key, detail: { note, released } });
+    this.ctx.events.emit('workitem.unblocked', `${w.key} unblocked by ${by} (${released} dependent item(s) back to backlog): ${note}`, { projectId: p.id });
     if (p.status === 'blocked') this.store.setProjectStatus(p.id, 'active', `${w.key} unblocked by ${by}`);
     return 'ok';
+  }
+
+  /** Items blocked only because `key` (directly, or through an item released in this pass) was blocked go back to
+   *  backlog; dependency resolution re-blocks any whose dependency is still blocked. Returns how many were released. */
+  private releaseDependents(p: ProjectRow, key: string, by: string): number {
+    const freed = new Set([key]);
+    let released = 0;
+    for (let more = true; more;) {
+      more = false;
+      for (const w of this.store.workItems(p.id, ['blocked'])) {
+        const dep = /^dependency (\S+) is blocked or cancelled$/.exec(w.status_reason ?? '')?.[1];
+        if (!dep || !freed.has(dep)) continue;
+        if (!this.store.transition(w.id, ['blocked'], 'backlog', {}, `dependency re-check: ${key} unblocked by ${by}`)) continue;
+        for (const rk of json<string[]>(w.requirement_keys, [])) if (this.store.requirement(p.id, rk)?.status === 'blocked') this.store.setRequirementStatus(p.id, rk, 'open', [{ unblocked: w.key, by, via: key }], null);
+        freed.add(w.key); released++; more = true;
+      }
+    }
+    return released;
   }
 
   /**
@@ -266,19 +285,7 @@ export class Workflow {
     const changed = this.ctx.db.run("UPDATE decisions SET status='deciding', round=round+1, consequences='{}', proposal=?, updated_at=? WHERE id=? AND status='blocked'",
       proposal, this.ctx.clock.now(), d.id);
     if (!changed.changes) return 'state changed concurrently; retry';
-    // Release only items blocked by this decision, directly or through an item released in this same pass.
-    const freed = new Set([key]);
-    let released = 0;
-    for (let more = true; more;) {
-      more = false;
-      for (const w of this.store.workItems(p.id, ['blocked'])) {
-        const dep = /^dependency (\S+) is blocked or cancelled$/.exec(w.status_reason ?? '')?.[1];
-        if (!dep || !freed.has(dep)) continue;
-        if (!this.store.transition(w.id, ['blocked'], 'backlog', {}, `dependency re-check: ${key} reopened by ${by}`)) continue;
-        for (const rk of json<string[]>(w.requirement_keys, [])) if (this.store.requirement(p.id, rk)?.status === 'blocked') this.store.setRequirementStatus(p.id, rk, 'open', [{ unblocked: w.key, by, reopened: key }], null);
-        freed.add(w.key); released++; more = true;
-      }
-    }
+    const released = this.releaseDependents(p, key, by);
     this.ctx.events.audit(by, 'decision.reopen', { projectId: p.id, target: key, detail: { note, released } });
     this.ctx.events.emit('decision.reopened', `${key} reopened by ${by} (${released} dependent item(s) back to backlog): ${note}`, { projectId: p.id });
     if (this.store.project(p.id)?.status === 'blocked') this.store.setProjectStatus(p.id, 'active', `${key} reopened by ${by}`);
