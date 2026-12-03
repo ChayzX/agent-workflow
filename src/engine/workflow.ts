@@ -1000,7 +1000,7 @@ export class Workflow {
         this.ctx.db.tx(() => {
           if (!this.store.transition(w.id, ['implementing', 'remediation', 'gating', 'in_review', 'merge_ready', 'merging'], 'implementing', { role, remediation_rounds: 0, gated_commit: null, implementer_agent_id: agent.id }, `restarted after investigation (${out.strategy})`)) return;
           this.ctx.queue.enqueue({ projectId: p.id, kind: 'implement', role, agentId: agent.id, workItemId: w.id, idempotencyKey: `impl:${w.id}:${n + 1}`,
-            input: { round: n + 1, guidance: `${out.guidance}\nRoot cause of earlier failures: ${out.root_cause}` }, complexity: 'high', priority: w.priority,
+            input: { round: n + 1, guidance: `${out.guidance}\nRoot cause of earlier failures: ${out.root_cause}`, escalated: true }, complexity: 'high', priority: w.priority,
             excludeProviders: out.strategy !== 'retry_same' && w.implementer_provider ? [w.implementer_provider] : [], workspacePath: this.ws(p).wtPath(w.key) });
         });
         return;

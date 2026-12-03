@@ -11,7 +11,7 @@ export interface ProviderConfig {
   command: string;
   maxConcurrent: number;
   timeoutSec: number;
-  models: Record<Complexity, string | null>;     // null → provider default model
+  models: Record<Complexity, string | null> & { escalation?: string | null }; // null → provider default; escalation: last resort only
   effort: Record<Complexity, string | null>;     // claude --effort / codex model_reasoning_effort
   envPassthrough: string[];                       // extra env var names agents may see
   allowApiKeyBilling: boolean;                    // must be explicitly authorized
@@ -207,6 +207,10 @@ export function validateConfig(cfg: Config): void {
   pos(cfg.supervisor.maxConcurrentAgents, 'supervisor.maxConcurrentAgents');
   if (cfg.supervisor.heartbeatMs * 2 > cfg.supervisor.leaseMs) errs.push('supervisor.heartbeatMs must be < leaseMs/2');
   if (cfg.limits.maxDebateRounds > 4) errs.push('limits.maxDebateRounds must be <= 4');
+  for (const [id, pc] of Object.entries(cfg.providers)) {
+    const e = pc?.models?.escalation;
+    if (e !== undefined && e !== null && !(typeof e === 'string' && e.trim())) errs.push(`providers.${id}.models.escalation must be a model name or null`);
+  }
   if (!/^(127\.0\.0\.1|localhost|::1)$/.test(cfg.dashboard.host) && !cfg.dashboard.tokenHash)
     errs.push('dashboard bound to non-loopback host requires an access token (run: orchestrator setup)');
   for (const [n, p] of Object.entries(cfg.providers)) {
