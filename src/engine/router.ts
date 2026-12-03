@@ -46,10 +46,10 @@ export class Router {
     return (t.kind === 'remediate' && Number(input.round ?? 0) < 2) || t.kind === 'verify_fix';
   }
 
-  /** Last-resort work: re-implementation after a root-cause investigation, or a third or later remediation round. */
+  /** Last-resort work only: re-implementation after a root-cause investigation (repeated failures already happened).
+   *  Remediation rounds are not used: they also count routine conflict and CI fixes. */
   private escalated(t: TaskRow): boolean {
-    const input = json<{ round?: number; escalated?: boolean }>(t.input, {});
-    return input.escalated === true || (t.kind === 'remediate' && Number(input.round ?? 0) >= 3);
+    return json<{ escalated?: boolean }>(t.input, {}).escalated === true;
   }
 
   private slotFree(p: ProviderId): boolean {

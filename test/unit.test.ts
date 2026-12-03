@@ -507,7 +507,7 @@ test('router: routine remediation and non-security fix verification use the medi
   limited.add('opus'); assert.equal(pick(dt), null, 'a medium task waits rather than drop to the low tier');
 });
 
-test('router: the escalation model is a last resort only (post-investigation rework, remediation round 3+)', () => {
+test('router: the escalation model is a last resort only (re-implementation after investigation)', () => {
   const cfg = defaultConfig();
   cfg.providers.codex!.models = { low: 'small', medium: 'std', high: 'std', escalation: 'big' };
   const limited = new Set<string>();
@@ -517,10 +517,11 @@ test('router: the escalation model is a last resort only (post-investigation rew
   assert.equal(pick(t('implement', {})), 'std', 'regular high work never uses it');
   assert.equal(pick(t('investigate', {})), 'std');
   assert.equal(pick(t('implement', { escalated: true })), 'big', 'rework after investigation');
-  assert.equal(pick(t('remediate', { round: 2 })), 'std');
-  assert.equal(pick(t('remediate', { round: 3 })), 'big', 'third remediation round');
+  assert.equal(pick(t('remediate', { round: 4 })), 'std', 'remediation rounds (also conflict and CI fixes) never escalate');
   assert.equal(pick(t('implement', { escalated: true }, 'medium')), 'std', 'only from the high tier');
-  limited.add('big'); assert.equal(pick(t('remediate', { round: 3 })), 'std', 'falls back to the high tier when limited');
+  limited.add('big'); assert.equal(pick(t('implement', { escalated: true })), 'std', 'falls back to the high tier when limited');
+  const bad = defaultConfig(); (bad.providers.codex!.models as Record<string, unknown>).escalation = 5;
+  assert.throws(() => validateConfig(bad), /models.escalation must be a model name/);
   const claude = new Router(defaultConfig(), new Map(), { modelLimited: () => false } as never, null as never);
   assert.equal((claude as unknown as { pickModel(p: string, c: string, t: object): { model: string } | null }).pickModel('claude', 'high', t('implement', { escalated: true }))?.model, 'opus', 'no escalation model: high tier');
 });
