@@ -467,6 +467,25 @@ test('operator messages: project-wide reach every later prompt, item ones only t
   } finally { h.cleanup(); }
 });
 
+test('unblocking a work item also releases items blocked only by it (transitively); audited', async () => {
+  const h = makeHarness(demoBehaviour());
+  try {
+    const p0 = newDemoProject(h, DEMO_GOAL);
+    await drive(h, (x) => x.status === 'active', p0.id, { maxTicks: 300 });
+    const st = h.sup.workflow.store;
+    const set = (key: string, reason: string) => h.ctx.db.run("UPDATE work_items SET status='blocked', status_reason=? WHERE project_id=? AND key=?", reason, p0.id, key);
+    set('W-001', 'agent claimed an external blocker');
+    set('W-002', 'dependency W-001 is blocked or cancelled');
+    set('W-003', 'dependency W-002 is blocked or cancelled');
+    const p = st.project(p0.id)!;
+    assert.equal(h.sup.workflow.unblock(p, 'W-001', 'not external', 'operator'), 'ok');
+    assert.equal(st.workItemByKey(p0.id, 'W-002')!.status, 'backlog');
+    assert.equal(st.workItemByKey(p0.id, 'W-003')!.status, 'backlog', 'released transitively');
+    const a = h.ctx.db.get<{ detail: string }>("SELECT detail FROM audit_log WHERE action='workitem.unblock' ORDER BY id DESC LIMIT 1")!;
+    assert.equal(JSON.parse(a.detail).released, 2);
+  } finally { h.cleanup(); }
+});
+
 test('live finding (run 2): operator cancel descopes a vague item; the project still completes; audited', async () => {
   const h = makeHarness(demoBehaviour());
   try {
