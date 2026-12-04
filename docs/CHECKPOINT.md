@@ -7,7 +7,8 @@ milestone boundary. Scheduled auto-resume reads "Next executable actions".
 - The orchestrator runs the operator's real project continuously on an always-on Linux host, in GitHub mode. Agents run in
   throwaway VMs on a Wake-on-LAN Windows host (devvm backend); guest egress goes only through the host's egress proxy.
 - Fixes surfaced by that run and merged after an independent exact-head review (PRs #98–#112):
-  - gate batches: bounded drop counter per scope and commit (#98, #100);
+  - gate batches: all of a commit's gates in one VM with a one-time setup step (#98); a bounded drop counter per scope
+    and commit (#100);
   - false provider limits: Claude stdout `rate_limit_event` and Codex limit text no longer mark a provider exhausted
     without provider confirmation (#102);
   - defect keys `F-…` (no clash with decision `D-…` keys), cascade waits no longer page the operator, bounded
