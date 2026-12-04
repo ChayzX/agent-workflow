@@ -2,7 +2,7 @@ import base64
 import struct
 import unittest
 
-from host import check_budget, default_limits, disk_plan, validate_lease
+from host import GAMING, check_budget, default_limits, disk_plan, gaming_limits, gaming_override, validate_lease
 
 
 def ssh_key():
@@ -43,6 +43,33 @@ class ContractTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_budget(spec(cpus=4), [spec(cpus=4)], limits, 12_000, 100)
 
+
+    def test_gaming_mode_only_tightens_the_pool(self):
+        base = dict(default_limits(48, 32768), total_ram_mib=38048, min_free_ram_mib=2048)
+        capped = gaming_limits(base, GAMING)
+        self.assertEqual(capped["total_ram_mib"], GAMING["total_ram_mib"])
+        self.assertEqual(capped["min_free_ram_mib"], GAMING["min_free_ram_mib"])
+        self.assertEqual(capped["total_cpus"], base["total_cpus"])
+        # Never loosens a host that is already tighter than the cap.
+        tight = dict(base, total_ram_mib=4096, min_free_ram_mib=16384)
+        self.assertEqual(gaming_limits(tight, GAMING)["total_ram_mib"], 4096)
+        self.assertEqual(gaming_limits(tight, GAMING)["min_free_ram_mib"], 16384)
+        # A third 4 GiB VM fits the cap's total; a fourth is refused with the existing capacity wording.
+        vm = dict(cpus=4, ram_mib=4096, disk_gib=32)
+        check_budget(vm, [vm, vm], capped, 30000, 1000)
+        with self.assertRaisesRegex(ValueError, "Aggregate ram_mib limit reached"):
+            check_budget(vm, [vm, vm, vm], capped, 30000, 1000)
+        with self.assertRaisesRegex(ValueError, "Host RAM reserve would be breached"):
+            check_budget(vm, [], capped, 12000, 1000)
+
+    def test_gaming_override_ignores_invalid_values(self):
+        self.assertEqual(gaming_override(lambda: {"total_ram_mib": 8192, "other": 1}), {"total_ram_mib": 8192})
+        for bad in ([], "x", None, {"total_ram_mib": 0}, {"total_ram_mib": -1}, {"total_ram_mib": "8192"}, {"total_ram_mib": True}):
+            self.assertEqual(gaming_override(lambda bad=bad: bad), {}, bad)
+
+        def broken():
+            raise ValueError("bad json")
+        self.assertEqual(gaming_override(broken), {})
 
     def test_default_limits_take_the_whole_pc_minus_a_small_reserve(self):
         limits = default_limits(24, 32768)

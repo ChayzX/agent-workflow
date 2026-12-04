@@ -588,7 +588,7 @@ def main():
     extend = commands.add_parser("renew")
     extend.add_argument("id", type=identifier)
     extend.add_argument("--ttl-minutes", type=int, default=240)
-    for operation in ("list", "wake", "pause", "resume", "prune", "reachable"):
+    for operation in ("list", "wake", "pause", "resume", "gaming-on", "gaming-off", "prune", "reachable"):
         commands.add_parser(operation)
     ssh = commands.add_parser("ssh")
     ssh.add_argument("--identity", type=Path)

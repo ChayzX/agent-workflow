@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Fake `devvm` for tests: the same CLI contract as deploy/devvm/devvm, with each "VM" simulated by a directory.
 // State lives in $DEVVM_HOME/fake/. Behaviour is steered by $DEVVM_HOME/fake/mode.json:
-//   { "mode": "ok" | "asleep" | "paused" | "full", "dropSsh": false }
+//   { "mode": "ok" | "asleep" | "paused" | "full", "dropSsh": false, "gaming": false }
 // Every invocation is appended to $DEVVM_HOME/fake/calls.jsonl (argv only; stdin is never logged).
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -42,7 +42,7 @@ const [op, ...rest] = argv;
 switch (op) {
   case 'reachable': print({ reachable: mode !== 'asleep' });
   case 'wake': if (mode === 'asleep') unavailable('did not wake'); print({ ready: true, vbox: 'fake' });
-  case 'list': if (mode === 'asleep') fail('Windows SSH exited 255'); print({ paused: mode === 'paused', leases: allLeases() });
+  case 'list': if (mode === 'asleep') fail('Windows SSH exited 255'); print({ paused: mode === 'paused', gaming: settings.gaming ? { total_ram_mib: 12288, min_free_ram_mib: 8192 } : null, leases: allLeases() });
   case 'pause': case 'resume': print({ paused: op === 'pause', leases: allLeases().length });
   case 'prune': process.exit(0);
   case 'status': { const l = readLease(rest[0]); print(l ?? { id: rest[0], phase: 'absent', vm_state: 'absent' }); }

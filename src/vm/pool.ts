@@ -25,6 +25,8 @@ import { CAPACITY_WAIT, checkDevVmExecutable, devvm, devvmEnv, EX_SSH, EX_UNAVAI
 
 /** devvm provision waits up to its 15-minute boot deadline; leave headroom for wake and terraform apply. */
 const PROVISION_TIMEOUT_MS = 22 * 60_000;
+const CAPACITY_HOLD_MAX_MS = 15 * 60_000;
+const GONE_RETENTION_MS = 7 * 24 * 60 * 60_000;
 
 export type LeasePurpose = 'work' | 'review' | 'warm';
 export interface LeaseRow {
@@ -76,6 +78,11 @@ export class VmPool {
   private inUse = new Map<string, number>();
   /** Last state of the host's gaming pause, from `devvm list`. */
   private hostPaused = false;
+  /** Last state of the host's gaming mode (RAM cap, `devvm gaming-on`): agents keep running, spares are freed. */
+  private hostGaming = false;
+  /** Consecutive capacity refusals: the hold doubles each time (capped) and ends early when a lease is destroyed. */
+  private capacityStreak = 0;
+  private lastPrune = 0;
   /** The current outage notice was restored from before a restart (see recover()). */
   private restoredHold = false;
 
@@ -119,7 +126,10 @@ export class VmPool {
     const msg = `${what}: ${r.stderr.split('\n').slice(-2).join(' ') || `devvm exited ${r.code}`}`;
     // A full pool frees up as other work finishes; an asleep/paused host needs longer.
     const capacity = /limit reached|reserve would be breached|No SSH port/i.test(msg);
-    this.hold(msg, capacity ? 60_000 : undefined);
+    // The pool-wide hold backs off (1, 2, 4 ... 15 min); the task itself waits only a minute, so an early end of the hold
+    // (a lease destroyed) lets it run at once.
+    if (capacity) this.capacityStreak++;
+    this.hold(msg, capacity ? Math.min(60_000 * 2 ** Math.min(this.capacityStreak - 1, 4), CAPACITY_HOLD_MAX_MS) : undefined);
     throw new VmWaitError(msg, capacity ? 60_000 : this.ctx.cfg.vm.unavailableRetryMin * 60_000);
   }
 
@@ -198,6 +208,7 @@ export class VmPool {
       if (e instanceof VmCredentialError) throw e;
       throw new VmWaitError(`could not install credentials in the VM: ${(e as Error).message}`, 60_000);
     }
+    this.capacityStreak = 0;
     this.available();
     this.ctx.events.emit('vm.lease_ready', `${purpose} VM ${id.slice(0, 8)} ready (${size.cpus} vCPU, ${size.ramMib} MiB, ${size.diskGib} GiB)`, { projectId: projectId ?? undefined });
     this.ctx.events.audit('supervisor', 'vm.provision', { projectId, target: id, detail: { purpose, workItemId, generation } });
@@ -244,6 +255,7 @@ export class VmPool {
     if (r.code === 0) {
       this.setRow(id, { status: 'gone' });
       this.ctx.events.audit('supervisor', 'vm.destroy', { target: id, detail: { why } });
+      this.wakeCapacityWait(); // memory was freed
     }
     // Otherwise it stays 'destroying' and is retried by reconcile(); the host reaper also removes it at its TTL.
   }
@@ -448,7 +460,9 @@ export class VmPool {
       if (why && !this.busy(l.id)) await this.destroy(l.id, why);
       else await this.renewIfDue(l, now);
     }
-    if (opts.runnableWork && !this.held() && !this.hostPaused) {
+    this.prune();
+    // No spares while the host refuses work leases for capacity or while a game needs the memory.
+    if (opts.runnableWork && !this.held() && !this.hostPaused && !this.hostGaming && this.capacityStreak === 0) {
       const warm = this.rows("status IN ('provisioning','ready') AND purpose='warm'").length + [...this.provisioning.keys()].filter((k) => k.startsWith('warm')).length;
       for (let i = warm; i < this.ctx.cfg.vm.warmPool; i++) {
         const key = `warm:${randomToken(4)}`;
@@ -472,6 +486,7 @@ export class VmPool {
       const p = this.ctx.db.get<{ status: string }>('SELECT status FROM projects WHERE id=?', l.project_id);
       if (!p || ['completed', 'stopped', 'failed', 'blocked'].includes(p.status)) return `project ${p?.status ?? 'gone'}`;
     }
+    if (this.hostGaming && (l.purpose === 'warm' || l.purpose === 'review')) return 'gaming mode: freeing memory';
     if (l.purpose === 'review' && !runnableWork) return 'no runnable work';
     if (l.purpose === 'warm' && !runnableWork) return 'no runnable work: letting the PC sleep';
     return null;
@@ -482,7 +497,15 @@ export class VmPool {
     const r = await this.call(['list'], { timeoutMs: 60_000 });
     if (r.code !== 0) return; // asleep or unreachable: nothing to learn (provisioning will wake it when needed)
     let paused = false;
-    try { paused = !!JSON.parse(r.stdout).paused; } catch { return; }
+    let gaming = false;
+    try { const list = JSON.parse(r.stdout); paused = !!list.paused; gaming = !!list.gaming; } catch { return; }
+    if (gaming !== this.hostGaming) {
+      this.hostGaming = gaming;
+      if (!gaming) this.wakeCapacityWait(); // the game's memory is back
+      this.ctx.events.emit('vm.gaming', gaming
+        ? 'gaming mode is on: agents keep running with a capped VM memory total; idle spare and review VMs are released'
+        : 'gaming mode is off: the VM pool may use the PC again', { level: 'info' });
+    }
     // A new pause is a new outage unless an earlier one is still being held (its notice already went out).
     if (paused && !this.hostPaused && (!this.holdReason || this.ctx.clock.now() >= this.holdUntil)) {
       this.holdReason = 'gaming pause (devvm pause)';
@@ -495,6 +518,19 @@ export class VmPool {
     const ended = !paused && this.hostPaused;
     this.hostPaused = paused;
     if (ended && this.ctx.clock.now() >= this.holdUntil) this.available(); // one 'available' notice per outage
+  }
+
+  /** A capacity wait retries now instead of at the end of its backoff. */
+  private wakeCapacityWait(): void {
+    if (this.capacityStreak > 0 && this.holdReason && CAPACITY_WAIT.test(this.holdReason)) this.holdUntil = Math.min(this.holdUntil, this.ctx.clock.now());
+  }
+
+  /** Destroyed and refused leases leave 'gone' rows (one per refused attempt during a capacity wait); keep a week. */
+  private prune(): void {
+    const now = this.ctx.clock.now();
+    if (now - this.lastPrune < 60 * 60_000) return;
+    this.lastPrune = now;
+    this.ctx.db.run("DELETE FROM vm_leases WHERE status='gone' AND updated_at < ?", now - GONE_RETENTION_MS);
   }
 
   private async renewIfDue(l: LeaseRow, now: number): Promise<void> {

@@ -105,7 +105,7 @@ async function renderOverview() {
       el('p', { class: 'muted' }, p.reason || ''),
       el('p', {}, `Verified requirements: ${c.verified} / ${c.mandatory} mandatory (${c.percentVerified}%)`),
       el('div', { class: 'progress', role: 'img', 'aria-label': `${c.percentVerified}% of mandatory requirements verified` }, el('span', { style: null, 'data-w': c.percentVerified })),
-      el('p', { class: 'muted' }, `implemented ${c.implemented} · open ${c.open} · blocked ${c.blocked} · running agents ${p.runningTasks}`),
+      el('p', { class: 'muted' }, `implemented ${c.implemented} · open ${c.open} · blocked ${c.blocked} · running agents ${p.runningTasks} · running gates ${p.runningGates ?? 0}`),
       el('p', { class: 'muted' }, Object.entries(wi).map(([k, v]) => `${k.replace(/_/g, ' ')}: ${v}`).join(' · ') || 'no work items yet'),
     );
   });
