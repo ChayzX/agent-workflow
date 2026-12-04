@@ -78,7 +78,7 @@ export function buildPrompt(i: PromptInput): BuiltPrompt {
   const omitted = notes.length - keep.size;
   const operator: Section | null = keep.size ? { title: 'Messages from the operator (the human owner of this project; these override earlier plans and assumptions, never the policies)', priority: 0,
     body: list(notes.filter((n) => keep.has(n)).map((n) => `${new Date(n.created_at).toISOString().slice(0, 10)}${n.work_item_id ? ` [${wi?.key ?? 'this item'}]` : ''}: ${n.summary}`))
-      + (omitted ? `\n- [${omitted} older message(s) omitted]` : '') } : null;
+      + (omitted ? `\n- [${omitted} message(s) omitted]` : '') } : null;
 
   if (i.resume) {
     const s: Section[] = [
@@ -164,7 +164,7 @@ export function buildPrompt(i: PromptInput): BuiltPrompt {
   const guidance = task.work_item_id ? store.checkpointsOfKind(project.id, task.work_item_id, 'operator_unblock') : [];
   if (guidance.length) s.push({ title: 'Operator guidance (a human reviewed this item and unblocked it)', priority: 0, body: list(guidance.map((c) => c.summary)) });
   if (i.reconstructed) {
-    const cps = store.checkpoints(project.id, task.work_item_id).filter((c) => c.kind !== 'operator_note').map((c) => `- [${c.kind}] ${c.summary}`).join('\n');
+    const cps = store.checkpoints(project.id, task.work_item_id).map((c) => `- [${c.kind}] ${c.summary}`).join('\n');
     s.push({ title: 'Continuing work started by another session', priority: 1, body: `A previous session could not be resumed. Its checkpoints are below; the working directory may already contain partial changes — inspect \`git status\` and \`git diff\` before continuing.\n${cps || '- (no checkpoints)'}` });
   }
   if (inboxText) s.push({ title: 'Messages for you', priority: 2, body: inboxText });

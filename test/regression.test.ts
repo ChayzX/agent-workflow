@@ -502,9 +502,12 @@ test('operator messages are bounded in prompts: item ones first, separate limits
     assert.ok(sec.includes('ITEM-NOTE'), 'the item note survives a burst of newer project-wide notes');
     assert.ok(sec.includes('PROJECT-NOTE 19'), 'newest project-wide note shown');
     assert.ok(!sec.includes('PROJECT-NOTE 0 '), 'oldest project-wide note dropped');
-    assert.match(sec, /\[\d+ older message\(s\) omitted\]/);
+    assert.match(sec, /\[\d+ message\(s\) omitted\]/);
     assert.ok((sec.match(/PROJECT-NOTE/g) ?? []).length <= 4, 'bounded to about 8000 characters');
     assert.equal(st.operatorNotes(p0.id, w2.id).filter((n) => n.work_item_id).length, 1, 'item notes are fetched under their own limit');
+    st.checkpoint({ projectId: p0.id, workItemId: w2.id, kind: 'remediation', summary: 'REAL-CHECKPOINT' });
+    for (let i = 0; i < 10; i++) { h.clock.advance(1000); wf.operatorNote(p, `item note ${i}`, 'operator', 'W-002'); }
+    assert.ok(st.checkpoints(p0.id, w2.id).some((c) => c.summary === 'REAL-CHECKPOINT'), 'operator notes never use up the checkpoint limit');
   } finally { h.cleanup(); }
 });
 

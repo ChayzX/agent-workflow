@@ -153,9 +153,11 @@ export class Store {
     const rows = [...q('work_item_id IS NULL'), ...(workItemId ? q('work_item_id=?', workItemId) : [])];
     return rows.sort((x, y) => x.created_at - y.created_at);
   }
+  /** Work checkpoints, newest `limit`, oldest first. Operator messages are left out (operatorNotes() serves them), so they
+   *  can never use up the limit and hide an item's real checkpoints. */
   checkpoints(projectId: string, workItemId?: string | null, limit = 8): CheckpointRow[] {
     return workItemId
-      ? this.db.all<CheckpointRow>('SELECT * FROM checkpoints WHERE project_id=? AND work_item_id=? ORDER BY created_at DESC LIMIT ?', projectId, workItemId, limit).reverse()
-      : this.db.all<CheckpointRow>('SELECT * FROM checkpoints WHERE project_id=? AND work_item_id IS NULL ORDER BY created_at DESC LIMIT ?', projectId, limit).reverse();
+      ? this.db.all<CheckpointRow>("SELECT * FROM checkpoints WHERE project_id=? AND work_item_id=? AND kind != 'operator_note' ORDER BY created_at DESC LIMIT ?", projectId, workItemId, limit).reverse()
+      : this.db.all<CheckpointRow>("SELECT * FROM checkpoints WHERE project_id=? AND work_item_id IS NULL AND kind != 'operator_note' ORDER BY created_at DESC LIMIT ?", projectId, limit).reverse();
   }
 }
