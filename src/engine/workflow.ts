@@ -13,7 +13,7 @@ import { authEnv, git, Workspace } from '../git/git.js';
 import { securitySensitive } from '../security/policy.js';
 import type { Ctx } from './ctx.js';
 import { topLevelTree } from './context.js';
-import { DebateEngine } from './debate.js';
+import { DebateEngine, staleDebateTask } from './debate.js';
 import { failedGateText, gateEvidence, runGates } from './gates.js';
 import { assertGatesRunnable, GateBackendUnavailableError } from './gate-backend.js';
 import { ACTIONABLE, MessageBus } from './messages.js';
@@ -1114,7 +1114,8 @@ export class Workflow {
       default:
         if (task.kind.startsWith('debate_')) {
           const d = this.store.decision(json<{ decisionId: string }>(task.input, { decisionId: '' }).decisionId);
-          if (d) this.ctx.db.run("UPDATE decisions SET status='blocked', rationale=? WHERE id=?", `debate task failed (${task.kind}): ${task.error_message}`, d.id);
+          // A task from a phase or round the decision has left cannot block it (#85).
+          if (d && !staleDebateTask(task, d)) this.ctx.db.run("UPDATE decisions SET status='blocked', rationale=? WHERE id=?", `debate task failed (${task.kind}): ${task.error_message}`, d.id);
         }
     }
   }

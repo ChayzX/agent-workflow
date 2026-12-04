@@ -603,6 +603,12 @@ test('live finding (Modmallow): an operator can reopen a decide-step-blocked dec
     assert.match(stale('debate_decide', 3).error ?? '', /stale debate_decide result ignored/, 'an earlier round is stale');
     assert.equal(h.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM decision_positions WHERE decision_id='dec_reopen'")!.n, 0);
     assert.equal(wf.store.decisionByKey(p0.id, 'ADR-099')!.status, 'deciding');
+    // ...and a stale debate task that dies cannot block the decision either.
+    await wf.onDead({ id: 'task_stale', kind: 'debate_decide', project_id: p0.id, work_item_id: null, input: JSON.stringify({ decisionId: 'dec_reopen', round: 3 }), error_message: 'late death' } as never);
+    assert.equal(wf.store.decisionByKey(p0.id, 'ADR-099')!.status, 'deciding', 'a dead task from an earlier round is ignored');
+    await wf.onDead({ id: 'task_cur', kind: 'debate_decide', project_id: p0.id, work_item_id: null, input: JSON.stringify({ decisionId: 'dec_reopen', round: 4 }), error_message: 'provider error' } as never);
+    assert.match(wf.store.decisionByKey(p0.id, 'ADR-099')!.rationale ?? '', /^debate task failed \(debate_decide\): provider error/, 'the current decide task still blocks it');
+    h.ctx.db.run("UPDATE decisions SET status='deciding' WHERE id='dec_reopen'");
     assert.equal(wf.unblock(proj, 'D-404', 'x', 'operator'), 'no work item or decision D-404');
     // Never reopened while the project is completing: release must not proceed with a decision back under debate.
     h.ctx.db.run("UPDATE decisions SET status='blocked', rationale='Security-critical objections lack documented resolution: y' WHERE id='dec_reopen'");
