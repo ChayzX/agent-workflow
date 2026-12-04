@@ -11,6 +11,11 @@ import type { Team } from './team.js';
 
 interface Position { agent_id: string; provider: string | null; round: number; phase: string; stance: string; summary: string; evidence: string; risks: string; objections: string }
 
+/** The decision status each debate task kind belongs to. */
+const PHASE_STATUS: Record<string, DecisionRow['status']> = {
+  debate_propose: 'proposing', debate_evaluate: 'evaluating', debate_rebut: 'rebutting', debate_final: 'final_review', debate_decide: 'deciding',
+};
+
 export class DebateEngine {
   constructor(private ctx: Ctx, private store: Store, private team: Team) {}
 
@@ -97,6 +102,11 @@ export class DebateEngine {
     const input = json<{ decisionId: string; round?: number }>(task.input, { decisionId: '' });
     const d = this.store.decision(input.decisionId);
     if (!d) return { error: 'decision not found' };
+    // Defence in depth (#85): a result only counts for the phase and round it was asked for.
+    const expected = PHASE_STATUS[task.kind];
+    if (expected && (d.status !== expected || (input.round !== undefined && input.round !== d.round))) {
+      return { error: `stale ${task.kind} result ignored: ${d.key} is ${d.status} in round ${d.round}` };
+    }
     const now = this.ctx.clock.now();
     const savePos = (phase: string) => this.ctx.db.run(
       `INSERT INTO decision_positions(id, decision_id, agent_id, provider, round, phase, stance, summary, evidence, risks, objections, created_at)

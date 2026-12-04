@@ -590,6 +590,19 @@ test('live finding (Modmallow): an operator can reopen a decide-step-blocked dec
     assert.equal(wf.store.workItem(w3!.id)!.status, 'blocked', 'an item blocked by another decision stays blocked');
     assert.ok(h.ctx.db.get("SELECT 1 FROM audit_log WHERE action='decision.reopen'"), 'audited');
     assert.equal(wf.unblock(proj, 'ADR-099', 'again', 'operator'), 'ADR-099 is deciding, not blocked');
+    // #85: a failed decide task can be reopened (all positions exist); a failed earlier phase still cannot.
+    addDecision('dec_decide_failed', 'ADR-097', 'debate task failed (debate_decide): provider error');
+    addDecision('dec_eval_failed', 'ADR-096', 'debate task failed (debate_evaluate): provider error');
+    assert.match(wf.unblock(proj, 'ADR-096', 'x', 'operator'), /only a decide-step block can be reopened/);
+    assert.equal(wf.unblock(proj, 'ADR-097', 'retry the decision', 'operator'), 'ok');
+    assert.equal(wf.store.decisionByKey(p0.id, 'ADR-097')!.status, 'deciding');
+    // #85: a result for another phase or round is ignored (no position, no status change).
+    const debate = (wf as any).debate;
+    const stale = (kind: string, round: number) => debate.onResult({ kind, input: JSON.stringify({ decisionId: 'dec_reopen', round }), agent_id: 'a', provider: 'claude' }, { stance: 'support', summary: 's' });
+    assert.match(stale('debate_evaluate', 4).error ?? '', /stale debate_evaluate result ignored: ADR-099 is deciding in round 4/);
+    assert.match(stale('debate_decide', 3).error ?? '', /stale debate_decide result ignored/, 'an earlier round is stale');
+    assert.equal(h.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM decision_positions WHERE decision_id='dec_reopen'")!.n, 0);
+    assert.equal(wf.store.decisionByKey(p0.id, 'ADR-099')!.status, 'deciding');
     assert.equal(wf.unblock(proj, 'D-404', 'x', 'operator'), 'no work item or decision D-404');
     // Never reopened while the project is completing: release must not proceed with a decision back under debate.
     h.ctx.db.run("UPDATE decisions SET status='blocked', rationale='Security-critical objections lack documented resolution: y' WHERE id='dec_reopen'");
@@ -604,7 +617,7 @@ test('live finding (Modmallow): an operator can reopen a decide-step-blocked dec
     assert.equal(wf.store.project(p0.id)!.status, 'stopped');
     assert.match(wf.unblock(proj, 'ADR-099', 'x', 'operator'), /stopped \(was releasing\)/, 'pause+stop still counts as releasing');
     assert.equal(wf.store.decisionByKey(p0.id, 'ADR-099')!.status, 'blocked', 'a refused reopen writes nothing');
-    assert.equal(h.ctx.db.all("SELECT 1 FROM audit_log WHERE action='decision.reopen'").length, 1, 'no audit row for a refusal');
+    assert.equal(h.ctx.db.all("SELECT 1 FROM audit_log WHERE action='decision.reopen'").length, 2, 'no audit row for a refusal (two real reopens above)');
   } finally { h.cleanup(); }
 });
 
