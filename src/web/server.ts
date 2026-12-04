@@ -238,6 +238,8 @@ export function overview(ctx: Ctx, store: Store) {
       coverage: coverage(store, p.id),
       workItems: ctx.db.all<{ status: string; n: number }>('SELECT status, COUNT(*) AS n FROM work_items WHERE project_id=? GROUP BY status', p.id),
       runningTasks: ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM tasks WHERE project_id=? AND status='running'", p.id)!.n,
+      // Quality gates run in VMs outside the task queue; without this the card read "running agents 0" while gates ran.
+      runningGates: ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM meta WHERE key LIKE 'job:gate:%' AND json_extract(value, '$.projectId')=?", p.id)!.n,
     })),
     providers: providers(ctx),
     pendingApprovals: ctx.policy.pending().length,

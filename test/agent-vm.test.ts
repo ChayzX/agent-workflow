@@ -489,6 +489,62 @@ test('review#67 r2: a reachable but full host is one outage until a VM is provis
   } finally { h.cleanup(); }
 });
 
+test('#87: capacity refusals back off, end early when a VM is freed, and start no spares; gone rows are pruned', async () => {
+  const fake = installFake();
+  const h = vmHarness(fake, (c) => { c.vm.warmPool = 1; });
+  try {
+    const pool = h.sup.vmPool;
+    const spare = await pool.provision('work', null, null);
+    fake.setMode({ mode: 'full' });
+    const waits: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      await pool.provision('work', null, null).catch(() => undefined);
+      waits.push(pool.holdStatus()!.until - h.clock.now());
+      h.clock.advance(waits[i] + 1);
+    }
+    assert.deepEqual(waits, [60_000, 120_000, 240_000, 480_000, 900_000, 900_000], 'exponential, capped at 15 min');
+    const provisions = () => fake.calls().filter((c) => c[0] === 'provision').length;
+    const before = provisions();
+    await pool.reconcile({ runnableWork: true });
+    for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 20));
+    assert.equal(provisions(), before, 'no warm spare while work leases are refused');
+    await pool.provision('work', null, null).catch(() => undefined);
+    assert.equal(pool.held(), true);
+    await pool.destroy(spare.id, 'test');
+    assert.equal(pool.held(), false, 'a destroyed lease ends the capacity wait at once');
+    const old = h.clock.now() - 8 * 24 * 3600_000;
+    h.ctx.db.run("UPDATE vm_leases SET updated_at=? WHERE status='gone'", old);
+    h.clock.advance(3600_000);
+    await pool.reconcile({ runnableWork: false });
+    assert.equal(h.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM vm_leases WHERE status='gone'")!.n, 0, 'gone rows older than a week are pruned');
+  } finally { h.cleanup(); }
+});
+
+test('gaming mode: agents keep running; idle spare and review VMs are released; no new spares', async () => {
+  const fake = installFake();
+  const h = vmHarness(fake, (c) => { c.vm.warmPool = 1; });
+  try {
+    const pool = h.sup.vmPool;
+    h.ctx.db.run("INSERT INTO projects(id,name,goal_text,goal_sha256,status,repo_mode,repo_source,workspace_dir,settings,created_at,updated_at) VALUES ('p1','demo','goal','h','executing','github','o/r','/x','{}',0,0)");
+    const review = await pool.leaseFor(task({ id: 'task_g', read_only: 1 }));
+    pool.release(review.id);
+    const busy = await pool.leaseFor(task({ id: 'task_b', read_only: 1, project_id: 'prj_other' }));
+    fake.setMode({ mode: 'ok', gaming: true });
+    await pool.reconcile({ runnableWork: true });
+    for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 20));
+    const status = (id: string) => h.ctx.db.get<{ status: string }>('SELECT status FROM vm_leases WHERE id=?', id)!.status;
+    assert.equal(status(review.id), 'gone', 'an idle review VM is freed for the game');
+    assert.equal(status(busy.id), 'ready', 'a running agent keeps its VM');
+    assert.equal(pool.held(), false, 'agent work is not held');
+    assert.equal(h.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM vm_leases WHERE purpose='warm'")!.n, 0, 'no spares while gaming');
+    assert.equal(h.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM events WHERE type='vm.gaming'")!.n, 1);
+    fake.setMode({ mode: 'ok' });
+    await pool.reconcile({ runnableWork: false });
+    assert.equal(h.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM events WHERE type='vm.gaming'")!.n, 2, 'the end of gaming mode is announced');
+    pool.release(busy.id);
+  } finally { h.cleanup(); }
+});
+
 test('egress: "*" opens public hosts; deny lists and internal addresses still refuse (operator: full access except Oracle)', async () => {
   const { hostDecision, addressBlockList, addressDenied, EgressProxy } = await import('../src/vm/egress-proxy.js');
   const policy = { allowHosts: ['*'], denyHosts: ['.pantry.example.org'], allowPorts: [443, 80], allowClients: [] };

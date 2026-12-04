@@ -24,6 +24,9 @@ PORTS = range(22400, 22416)
 # Development may use the whole PC. Only a small floor is kept for Windows (default: 2 logical CPUs, 4 GiB RAM,
 # 30 GiB disk). Every value can be overridden in host.json under "limits" / "ranges" / "vm"; see README.
 RESERVE = dict(cpus=2, ram_mib=4096, disk_gib=30)
+# Gaming mode (`devvm gaming-on`, or a `gaming` file in the data root): agents keep running, but the pool may hold at
+# most this much RAM in total and must leave at least this much free, so a game started on the PC has room.
+GAMING = dict(total_ram_mib=12288, min_free_ram_mib=8192)
 RANGES = dict(cpus=(1, 32), ram_mib=(1024, 65536), disk_gib=(8, 512), ttl_minutes=(1, 480))
 VM_DEFAULTS = dict(cpu_cap=100, priority="low")
 # The guests' only port: the reverse-forwarded egress proxy that the controller opens inside its own SSH connection.
@@ -108,6 +111,12 @@ def default_limits(logical_cpus, total_ram_mib, reserve=RESERVE):
     return dict(max_vms=len(PORTS), total_cpus=max(1, logical_cpus - reserve["cpus"]),
                 total_ram_mib=max(1024, total_ram_mib - reserve["ram_mib"]), total_disk_gib=2048,
                 min_free_ram_mib=reserve["ram_mib"], min_free_disk_gib=reserve["disk_gib"])
+
+
+def gaming_limits(limits, cap):
+    """Gaming mode only tightens: a lower pool RAM total and a larger free-RAM floor, never the reverse."""
+    return limits | dict(total_ram_mib=min(limits["total_ram_mib"], cap["total_ram_mib"]),
+                         min_free_ram_mib=max(limits["min_free_ram_mib"], cap["min_free_ram_mib"]))
 
 
 def total_memory_mib():
@@ -259,7 +268,22 @@ class Host:
 
     def limits(self):
         reserve = RESERVE | self.config.get("reserve", {})
-        return default_limits(os.cpu_count() or 4, total_memory_mib(), reserve) | self.config.get("limits", {})
+        limits = default_limits(os.cpu_count() or 4, total_memory_mib(), reserve) | self.config.get("limits", {})
+        cap = self.gaming()
+        return gaming_limits(limits, cap) if cap else limits
+
+    def gaming(self):
+        """The gaming cap in force, or None. The flag file may override the defaults with a JSON object."""
+        flag = self.root / "gaming"
+        if not flag.exists():
+            return None
+        cap = GAMING | self.config.get("gaming", {})
+        try:
+            extra = json.loads(flag.read_text(encoding="utf-8-sig").strip() or "{}")
+            cap |= {key: int(extra[key]) for key in GAMING if key in extra}
+        except (ValueError, TypeError, AttributeError, OSError):
+            pass  # an unreadable override still means gaming mode, with the defaults
+        return cap
 
     def initialize(self):
         for path in (self.leases, self.spool, self.packs, self.root / "registry"):
@@ -552,7 +576,7 @@ class Host:
                 return {"id": value, "phase": "absent", "vm_state": "absent"}
             return self.describe(self.read_lease(value))
         if operation == "list":
-            return {"paused": (self.root / "paused").exists(), "limits": self.limits(),
+            return {"paused": (self.root / "paused").exists(), "gaming": self.gaming(), "limits": self.limits(),
                     "leases": [self.describe(lease) for lease in self.records()]}
         if operation == "ping":
             self.vbox("list", "vms")
@@ -564,6 +588,14 @@ class Host:
             else:
                 flag.unlink(missing_ok=True)
             return {"paused": flag.exists(), "leases": len(self.records())}
+        if operation in {"gaming-on", "gaming-off"}:
+            flag = self.root / "gaming"
+            if operation == "gaming-on":
+                if not flag.exists():
+                    flag.write_text("{}", encoding="utf-8")
+            else:
+                flag.unlink(missing_ok=True)
+            return {"gaming": self.gaming(), "limits": self.limits(), "leases": len(self.records())}
         raise ValueError("Unsupported operation")
 
     def reap(self):

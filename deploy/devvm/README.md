@@ -26,6 +26,7 @@ For a shell-free script, save the lease ID before provisioning and call `destroy
 | `status ID`, `list` | Inspect active or absent leases and the gaming pause while the PC is awake. |
 | `destroy ID` | Wake the host if needed, remove the VM and its disk through Terraform, and clear the local SSH identity. Repeating destroy on an absent lease succeeds. |
 | `pause`, `resume` | Close or reopen admission on an awake host. Existing jobs keep running during pause. To drain before gaming, pause, list the leases, then let them finish or explicitly destroy the ones you own. |
+| `gaming-on`, `gaming-off` | Gaming mode: agents keep running, but the pool may hold at most 12 GiB of VM RAM in total and must leave 8 GiB free (`GAMING` in `host.py`; override with a `"gaming"` object in `host.json` or a JSON object in the flag file). Already-running VMs are not shrunk; the orchestrator releases idle spare and review VMs and starts no spares. The flag is the file `gaming` in the data root, so it can also be set at the PC without Chasebot: `New-Item -Force <data-root>\gaming -Value '{}'` turns it on, `Remove-Item <data-root>\gaming` turns it off. |
 | `wake` | Wake as needed and wait for the Windows worker's authenticated health response. |
 | `reachable` | Report whether the gaming PC's listener answers right now, without waking it. |
 | `renew ID [--ttl-minutes N]` | Extend a running lease to now + N minutes (at most 480). |
@@ -40,7 +41,7 @@ For a shell-free script, save the lease ID before provisioning and call `destroy
   `"reserve": {"cpus": 2, "ram_mib": 4096, "disk_gib": 30}`, `"limits": {...}` (absolute pool limits),
   `"ranges": {"cpus": [1, 32], ...}` (per lease) and `"vm": {"cpu_cap": 100, "priority": "low"}`.
 - Guests run headless at low VirtualBox process priority, so Windows stays responsive. 3D acceleration, USB,
-  clipboard sharing and drag-and-drop are off. **`devvm pause` is the operator's manual control for gaming**: it closes
+  clipboard sharing and drag-and-drop are off. **`devvm pause` stops agent work for gaming; `devvm gaming-on` keeps it running under a RAM cap**. Pause closes
   admission (existing leases keep running; destroy them to free everything). Nothing pauses automatically. While paused
   or full, the orchestrator's work stays queued in its database and resumes when admission reopens.
 - Windows SSH accepts only the controller's Ed25519 key from `<controller-ip>`, uses a forced management command, and
