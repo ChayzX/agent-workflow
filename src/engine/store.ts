@@ -146,10 +146,12 @@ export class Store {
   checkpointsOfKind(projectId: string, workItemId: string, kind: string): CheckpointRow[] {
     return this.db.all<CheckpointRow>('SELECT * FROM checkpoints WHERE project_id=? AND work_item_id=? AND kind=? ORDER BY created_at', projectId, workItemId, kind);
   }
-  /** Operator messages to the team: project-wide ones plus, with an item, that item's (oldest first, most recent `limit`). */
+  /** Operator messages to the team: the newest `limit` project-wide ones plus, with an item, the newest `limit` of that
+   *  item's (limits taken separately, so a burst of project-wide notes cannot push an item's own out). Oldest first. */
   operatorNotes(projectId: string, workItemId: string | null = null, limit = 12): CheckpointRow[] {
-    return this.db.all<CheckpointRow>("SELECT * FROM (SELECT * FROM checkpoints WHERE project_id=? AND kind='operator_note' AND (work_item_id IS NULL OR work_item_id=?) ORDER BY created_at DESC LIMIT ?) ORDER BY created_at",
-      projectId, workItemId, limit);
+    const q = (where: string, ...a: Array<string | number>) => this.db.all<CheckpointRow>(`SELECT * FROM checkpoints WHERE project_id=? AND kind='operator_note' AND ${where} ORDER BY created_at DESC LIMIT ?`, projectId, ...a, limit);
+    const rows = [...q('work_item_id IS NULL'), ...(workItemId ? q('work_item_id=?', workItemId) : [])];
+    return rows.sort((x, y) => x.created_at - y.created_at);
   }
   checkpoints(projectId: string, workItemId?: string | null, limit = 8): CheckpointRow[] {
     return workItemId

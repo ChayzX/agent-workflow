@@ -39,6 +39,7 @@ export function renderSections(sections: Section[], maxChars: number): string {
   return text();
 }
 
+const OPERATOR_NOTES_CHARS = 8000;
 const list = (xs: string[]) => (xs.length ? xs.map((x) => `- ${x}`).join('\n') : '- (none)');
 
 export interface PromptInput {
@@ -64,9 +65,20 @@ export function buildPrompt(i: PromptInput): BuiltPrompt {
   const inbox = task.agent_id ? i.bus.inbox(project.id, task.agent_id, task.role) : [];
   const delivered = inbox.map((m) => m.id);
   const inboxText = inbox.map(fmtMsg).join('\n');
+  // Never trimmed (priority 0), so bounded here to OPERATOR_NOTES_CHARS: this item's messages fill first, then project-wide
+  // ones, newest first within each; the rest are counted, not shown. Shown in time order.
   const notes = store.operatorNotes(project.id, task.work_item_id ?? null);
-  const operator: Section | null = notes.length ? { title: 'Messages from the operator (the human owner of this project; these override earlier plans and assumptions, never the policies)', priority: 0,
-    body: list(notes.map((n) => `${new Date(n.created_at).toISOString().slice(0, 10)}${n.work_item_id ? ` [${wi?.key ?? 'this item'}]` : ''}: ${n.summary}`)) } : null;
+  const order = [...notes].sort((x, y) => Number(!x.work_item_id) - Number(!y.work_item_id) || y.created_at - x.created_at);
+  const keep = new Set<typeof notes[number]>();
+  let used = 0;
+  for (const n of order) {
+    if (keep.size && used + n.summary.length > OPERATOR_NOTES_CHARS) continue;
+    keep.add(n); used += n.summary.length;
+  }
+  const omitted = notes.length - keep.size;
+  const operator: Section | null = keep.size ? { title: 'Messages from the operator (the human owner of this project; these override earlier plans and assumptions, never the policies)', priority: 0,
+    body: list(notes.filter((n) => keep.has(n)).map((n) => `${new Date(n.created_at).toISOString().slice(0, 10)}${n.work_item_id ? ` [${wi?.key ?? 'this item'}]` : ''}: ${n.summary}`))
+      + (omitted ? `\n- [${omitted} older message(s) omitted]` : '') } : null;
 
   if (i.resume) {
     const s: Section[] = [
@@ -152,7 +164,7 @@ export function buildPrompt(i: PromptInput): BuiltPrompt {
   const guidance = task.work_item_id ? store.checkpointsOfKind(project.id, task.work_item_id, 'operator_unblock') : [];
   if (guidance.length) s.push({ title: 'Operator guidance (a human reviewed this item and unblocked it)', priority: 0, body: list(guidance.map((c) => c.summary)) });
   if (i.reconstructed) {
-    const cps = store.checkpoints(project.id, task.work_item_id).map((c) => `- [${c.kind}] ${c.summary}`).join('\n');
+    const cps = store.checkpoints(project.id, task.work_item_id).filter((c) => c.kind !== 'operator_note').map((c) => `- [${c.kind}] ${c.summary}`).join('\n');
     s.push({ title: 'Continuing work started by another session', priority: 1, body: `A previous session could not be resumed. Its checkpoints are below; the working directory may already contain partial changes — inspect \`git status\` and \`git diff\` before continuing.\n${cps || '- (no checkpoints)'}` });
   }
   if (inboxText) s.push({ title: 'Messages for you', priority: 2, body: inboxText });

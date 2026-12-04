@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { issueCommand } from '../src/app.js';
+import { buildPrompt } from '../src/engine/context.js';
 import { Supervisor } from '../src/engine/supervisor.js';
 import { collectDir, writeZip, readZip, extractZip } from '../src/util/zip.js';
 import { scanDiff, scanTree, scanText } from '../src/security/secrets.js';
@@ -483,6 +484,27 @@ test('unblocking a work item also releases items blocked only by it (transitivel
     assert.equal(st.workItemByKey(p0.id, 'W-003')!.status, 'backlog', 'released transitively');
     const a = h.ctx.db.get<{ detail: string }>("SELECT detail FROM audit_log WHERE action='workitem.unblock' ORDER BY id DESC LIMIT 1")!;
     assert.equal(JSON.parse(a.detail).released, 2);
+  } finally { h.cleanup(); }
+});
+
+test('operator messages are bounded in prompts: item ones first, separate limits, older ones counted', async () => {
+  const h = makeHarness(demoBehaviour());
+  try {
+    const p0 = newDemoProject(h, DEMO_GOAL);
+    await drive(h, (x) => x.status === 'active', p0.id, { maxTicks: 300 });
+    const wf = h.sup.workflow; const st = wf.store; const p = st.project(p0.id)!;
+    assert.equal(wf.operatorNote(p, 'ITEM-NOTE keep W-002 small.', 'operator', 'W-002'), 'ok');
+    for (let i = 0; i < 20; i++) { h.clock.advance(1000); assert.equal(wf.operatorNote(p, `PROJECT-NOTE ${i} ` + 'x'.repeat(1900), 'operator'), 'ok'); }
+    const w2 = st.workItemByKey(p0.id, 'W-002')!;
+    const task = { id: 't', kind: 'implement', role: w2.role, agent_id: null, work_item_id: w2.id, input: '{}', complexity: 'medium', project_id: p0.id } as never;
+    const prompt = buildPrompt({ cfg: h.ctx.cfg, store: st, bus: wf.bus, project: p, task, agentName: 'x', resume: false, reconstructed: false, extra: {} }).prompt;
+    const sec = prompt.slice(prompt.indexOf('Messages from the operator'));
+    assert.ok(sec.includes('ITEM-NOTE'), 'the item note survives a burst of newer project-wide notes');
+    assert.ok(sec.includes('PROJECT-NOTE 19'), 'newest project-wide note shown');
+    assert.ok(!sec.includes('PROJECT-NOTE 0 '), 'oldest project-wide note dropped');
+    assert.match(sec, /\[\d+ older message\(s\) omitted\]/);
+    assert.ok((sec.match(/PROJECT-NOTE/g) ?? []).length <= 4, 'bounded to about 8000 characters');
+    assert.equal(st.operatorNotes(p0.id, w2.id).filter((n) => n.work_item_id).length, 1, 'item notes are fetched under their own limit');
   } finally { h.cleanup(); }
 });
 
