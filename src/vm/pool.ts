@@ -255,8 +255,7 @@ export class VmPool {
     if (r.code === 0) {
       this.setRow(id, { status: 'gone' });
       this.ctx.events.audit('supervisor', 'vm.destroy', { target: id, detail: { why } });
-      // Memory was freed: a capacity wait retries now instead of at the end of its backoff.
-      if (this.capacityStreak > 0 && this.holdReason && CAPACITY_WAIT.test(this.holdReason)) this.holdUntil = Math.min(this.holdUntil, this.ctx.clock.now());
+      this.wakeCapacityWait(); // memory was freed
     }
     // Otherwise it stays 'destroying' and is retried by reconcile(); the host reaper also removes it at its TTL.
   }
@@ -502,6 +501,7 @@ export class VmPool {
     try { const list = JSON.parse(r.stdout); paused = !!list.paused; gaming = !!list.gaming; } catch { return; }
     if (gaming !== this.hostGaming) {
       this.hostGaming = gaming;
+      if (!gaming) this.wakeCapacityWait(); // the game's memory is back
       this.ctx.events.emit('vm.gaming', gaming
         ? 'gaming mode is on: agents keep running with a capped VM memory total; idle spare and review VMs are released'
         : 'gaming mode is off: the VM pool may use the PC again', { level: 'info' });
@@ -518,6 +518,11 @@ export class VmPool {
     const ended = !paused && this.hostPaused;
     this.hostPaused = paused;
     if (ended && this.ctx.clock.now() >= this.holdUntil) this.available(); // one 'available' notice per outage
+  }
+
+  /** A capacity wait retries now instead of at the end of its backoff. */
+  private wakeCapacityWait(): void {
+    if (this.capacityStreak > 0 && this.holdReason && CAPACITY_WAIT.test(this.holdReason)) this.holdUntil = Math.min(this.holdUntil, this.ctx.clock.now());
   }
 
   /** Destroyed and refused leases leave 'gone' rows (one per refused attempt during a capacity wait); keep a week. */

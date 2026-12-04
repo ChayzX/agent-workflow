@@ -119,6 +119,18 @@ def gaming_limits(limits, cap):
                          min_free_ram_mib=max(limits["min_free_ram_mib"], cap["min_free_ram_mib"]))
 
 
+def gaming_override(read):
+    """Positive integer overrides of GAMING from a reader; anything unreadable or invalid is ignored (defaults apply)."""
+    try:
+        extra = read()
+    except (ValueError, OSError):
+        return {}
+    if not isinstance(extra, dict):
+        return {}
+    return {key: extra[key] for key in GAMING
+            if isinstance(extra.get(key), int) and not isinstance(extra[key], bool) and extra[key] > 0}
+
+
 def total_memory_mib():
     numbers = (ctypes.c_uint32 * 16)()
     numbers[0] = ctypes.sizeof(numbers)
@@ -277,12 +289,9 @@ class Host:
         flag = self.root / "gaming"
         if not flag.exists():
             return None
-        cap = GAMING | self.config.get("gaming", {})
-        try:
-            extra = json.loads(flag.read_text(encoding="utf-8-sig").strip() or "{}")
-            cap |= {key: int(extra[key]) for key in GAMING if key in extra}
-        except (ValueError, TypeError, AttributeError, OSError):
-            pass  # an unreadable override still means gaming mode, with the defaults
+        cap = dict(GAMING)
+        for source in (lambda: self.config.get("gaming"), lambda: json.loads(flag.read_text(encoding="utf-8-sig").strip() or "{}")):
+            cap |= gaming_override(source)
         return cap
 
     def initialize(self):

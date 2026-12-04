@@ -2,7 +2,7 @@ import base64
 import struct
 import unittest
 
-from host import GAMING, check_budget, default_limits, disk_plan, gaming_limits, validate_lease
+from host import GAMING, check_budget, default_limits, disk_plan, gaming_limits, gaming_override, validate_lease
 
 
 def ssh_key():
@@ -61,6 +61,15 @@ class ContractTests(unittest.TestCase):
             check_budget(vm, [vm, vm, vm], capped, 30000, 1000)
         with self.assertRaisesRegex(ValueError, "Host RAM reserve would be breached"):
             check_budget(vm, [], capped, 12000, 1000)
+
+    def test_gaming_override_ignores_invalid_values(self):
+        self.assertEqual(gaming_override(lambda: {"total_ram_mib": 8192, "other": 1}), {"total_ram_mib": 8192})
+        for bad in ([], "x", None, {"total_ram_mib": 0}, {"total_ram_mib": -1}, {"total_ram_mib": "8192"}, {"total_ram_mib": True}):
+            self.assertEqual(gaming_override(lambda bad=bad: bad), {}, bad)
+
+        def broken():
+            raise ValueError("bad json")
+        self.assertEqual(gaming_override(broken), {})
 
     def test_default_limits_take_the_whole_pc_minus_a_small_reserve(self):
         limits = default_limits(24, 32768)

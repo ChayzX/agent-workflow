@@ -538,9 +538,13 @@ test('gaming mode: agents keep running; idle spare and review VMs are released; 
     assert.equal(pool.held(), false, 'agent work is not held');
     assert.equal(h.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM vm_leases WHERE purpose='warm'")!.n, 0, 'no spares while gaming');
     assert.equal(h.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM events WHERE type='vm.gaming'")!.n, 1);
+    fake.setMode({ mode: 'full', gaming: true });
+    await pool.provision('work', null, null).catch(() => undefined);
+    assert.equal(pool.held(), true, 'the cap refuses a new VM: a capacity wait');
     fake.setMode({ mode: 'ok' });
     await pool.reconcile({ runnableWork: false });
     assert.equal(h.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM events WHERE type='vm.gaming'")!.n, 2, 'the end of gaming mode is announced');
+    assert.equal(pool.held(), false, 'the end of gaming mode ends a capacity wait at once');
     pool.release(busy.id);
   } finally { h.cleanup(); }
 });
