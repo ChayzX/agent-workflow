@@ -13,7 +13,7 @@ import { authEnv, git, Workspace } from '../git/git.js';
 import { securitySensitive } from '../security/policy.js';
 import type { Ctx } from './ctx.js';
 import { topLevelTree } from './context.js';
-import { DebateEngine } from './debate.js';
+import { DebateEngine, staleDebateTask } from './debate.js';
 import { failedGateText, gateEvidence, runGates } from './gates.js';
 import { assertGatesRunnable, GateBackendUnavailableError } from './gate-backend.js';
 import { ACTIONABLE, MessageBus } from './messages.js';
@@ -267,9 +267,10 @@ export class Workflow {
     const d = this.store.decisionByKey(p.id, key);
     if (!d) return `no decision ${key}`;
     if (d.status !== 'blocked') return `${key} is ${d.status}, not blocked`;
-    // Only a block at the decide step (security objections without a recorded resolution) restarts at "deciding".
-    // A block from a failed debate task would skip the phases that never produced positions, so it is refused.
-    if (!(d.rationale ?? '').startsWith('Security-critical objections lack documented resolution')) {
+    // Only a block at the decide step restarts at "deciding": security objections without a recorded resolution, or a
+    // failed decide task (#85; all positions exist). A failed earlier phase would skip positions never produced: refused.
+    const rationale = d.rationale ?? '';
+    if (!rationale.startsWith('Security-critical objections lack documented resolution') && !rationale.startsWith('debate task failed (debate_decide)')) {
       return `${key} was blocked by ${(d.rationale ?? 'an unknown cause').slice(0, 200)}; only a decide-step block can be reopened`;
     }
     // Completion and release must never proceed with a decision back under debate. A paused or stopped project is
@@ -1113,7 +1114,8 @@ export class Workflow {
       default:
         if (task.kind.startsWith('debate_')) {
           const d = this.store.decision(json<{ decisionId: string }>(task.input, { decisionId: '' }).decisionId);
-          if (d) this.ctx.db.run("UPDATE decisions SET status='blocked', rationale=? WHERE id=?", `debate task failed: ${task.error_message}`, d.id);
+          // A task from a phase or round the decision has left cannot block it (#85).
+          if (d && !staleDebateTask(task, d)) this.ctx.db.run("UPDATE decisions SET status='blocked', rationale=? WHERE id=?", `debate task failed (${task.kind}): ${task.error_message}`, d.id);
         }
     }
   }
