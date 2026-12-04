@@ -3,24 +3,30 @@
 This file is the durable hand-off for the session building this platform. Update it at each
 milestone boundary. Scheduled auto-resume reads "Next executable actions".
 
-## Current milestone (updated 2026-11-28 06:00 UTC)
-- The operator verification ran on real infrastructure (Ubuntu 24.04 VM, systemd, live GitHub `ChayzX/orch-acceptance`,
-  HawkScan): `docs/evidence/operator-verification/REPORT.md`. Every major finding was confirmed in the code and fixed in
-  PR #63, merged at 9275518 after REQUEST_CHANGES then APPROVE (the review caught a sandbox home-exposure regression).
-- This branch: the PR #63 re-review follow-ups, plus the 0.1.1 release and CHANGELOG. `npm test` 69/69.
-- The fixes have NOT been re-run on that infrastructure. The operator prefers using the tool on a real project over
-  another test cycle.
-- Next (operator direction, 2026-11-28):
-  1. Run the orchestrator on the operator's real, large project, phase by phase (one milestone per goal), on the VM in
-     GitHub mode. Fix what the run surfaces. The operator will share the project plan.
-  2. Planned infrastructure integration: chasebot as the always-on control plane; the gaming PC (Windows 11 Home,
-     Ryzen 9 7900X, 32 GB, RTX 4070 Ti) as a Wake-on-LAN burst worker; ephemeral VMs (VirtualBox + Terraform, being
-     built by Codex; not pushed yet). Design rules:
-     - only the supervisor runs Terraform, with a bounded module;
-     - VMs are tied to task leases, have a TTL, and are reaped on recovery;
-     - no provider credentials inside VMs;
-     - VMs are network-isolated from the LAN and Pantry Bot.
-  3. Proposed: a per-project session/token budget cap (no such cap exists yet).
+## Current milestone (updated 2026-12-03)
+- The orchestrator runs the operator's real project continuously on an always-on Linux host, in GitHub mode. Agents run in
+  throwaway VMs on a Wake-on-LAN Windows host (devvm backend); guest egress goes only through the host's egress proxy.
+- Fixes surfaced by that run and merged after an independent exact-head review (PRs #98–#112):
+  - gate batches: bounded drop counter per scope and commit (#98, #100);
+  - false provider limits: Claude stdout `rate_limit_event` and Codex limit text no longer mark a provider exhausted
+    without provider confirmation (#102);
+  - defect keys `F-…` (no clash with decision `D-…` keys), cascade waits no longer page the operator, bounded
+    secret-scan retries (#103);
+  - no completion audit while planned items are still blocked; agents never write secret-like literals, even in tests (#104);
+  - VM setup: bounded retries, and a guest whose transport fails twice before a run is replaced (#105, #108);
+  - model routing: one per-kind tier table (#109), routine fix-ups and fix checks on the medium tier unless security
+    work (#106), an optional last-resort `models.escalation` used only for re-implementation after a root-cause
+    investigation (#110);
+  - "Message the team": `orchestrator say` and a dashboard box; operator messages reach every later prompt in scope,
+    audited and bounded (#107, #112);
+  - unblocking a work item releases the items blocked only by it (#111).
+- Operator configuration (not in the repo): Claude tiers haiku / sonnet / opus; Codex tiers low gpt-6.1-sol, medium
+  and high gpt-6.2-sol, escalation gpt-6.2-astra; phone notifications muted (`notify.backend: none`) until the operator
+  turns them back on.
+- Next:
+  1. Gaming-mode toggle for the VM host (WIP branch `feat/gaming-mode`).
+  2. Agent cloud sessions for light, ephemeral work (enhancement #101; not workable yet).
+  3. Open follow-ups noted on PRs #81, #83, #85, #87 and #97.
 
 ## Verified facts (live evidence, 2026-11-27)
 - Claude Code CLI 2.1.332, subscription OAuth (`apiKeySource: "none"`). `claude -p --output-format stream-json`
