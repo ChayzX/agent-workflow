@@ -39,6 +39,8 @@ export class VmWaitError extends Error {
   constructor(message: string, readonly retryMs: number) { super(message); this.name = 'VmWaitError'; }
 }
 /** The built-in secret scan found credentials in a workspace: nothing is exported; a task failure, not an auth problem. */
+/** VirtualBox states of a guest that will not run again without a rebuild. */
+const STOPPED_VM = /^(poweroff|aborted|saved|absent)$/;
 /** devvm's message when the host is reachable but the guest's ssh transport is not (a raw exit 255 is host-unavailable). */
 // Anchored to devvm's own error line, so a file path echoed by git (agent-controlled) cannot match.
 export const GUEST_TRANSPORT = /^devvm: Could not open the guest egress tunnel \(ssh exit \d+;/m;
@@ -375,9 +377,10 @@ export class VmPool {
   /** The SSH step failed: tell an outage (wait) from a lost/expired lease (rebuild). */
   private async lost(lease: LeaseRow, r: { code: number | null; stderr: string; unavailable: boolean }, what: string, beforeRun = false): Promise<never> {
     const st = await this.call(['status', lease.id], { timeoutMs: 60_000 });
-    let phase = '';
-    try { phase = JSON.parse(st.stdout).phase ?? ''; } catch { /* unknown */ }
-    if (phase === 'absent' || /expired|no local receipt/i.test(r.stderr)) {
+    let phase = '', vmState = '';
+    try { const s = JSON.parse(st.stdout); phase = s.phase ?? ''; vmState = s.vm_state ?? ''; } catch { /* unknown */ }
+    // A stopped guest (host rebooted, VM crashed) never comes back: rebuild it, don't spend the task's attempts on it.
+    if (phase === 'absent' || STOPPED_VM.test(vmState) || /expired|no local receipt/i.test(r.stderr)) {
       this.setRow(lease.id, { status: 'gone', error: `lost while ${what}` });
       this.ctx.events.emit('vm.lease_lost', `VM ${lease.id.slice(0, 8)} was lost or expired while ${what}; a new one will be built from checkpoints`, { level: 'warn', projectId: lease.project_id ?? undefined });
       throw new VmWaitError(`VM lease lost while ${what}`, 0);

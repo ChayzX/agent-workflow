@@ -186,6 +186,15 @@ def check_budget(new, current, limits, free_ram_mib, free_disk_gib):
         raise ValueError("Host disk reserve would be breached")
 
 
+# A host reboot (or a guest crash) leaves the lease record but not the VM: VirtualBox never restarts guests.
+STOPPED_VM_STATES = {"poweroff", "aborted", "saved", "absent"}
+
+
+def reapable(lease, now, vm_state):
+    """Expired, half-made, or its VM is no longer running."""
+    return lease["phase"] != "running" or lease["expires_at"] <= now or vm_state(lease) in STOPPED_VM_STATES
+
+
 def free_memory_mib():
     numbers = (ctypes.c_uint32 * 16)()
     numbers[0] = ctypes.sizeof(numbers)
@@ -610,11 +619,11 @@ class Host:
     def reap(self):
         now = time.time()
         for lease in self.records():
-            if lease["phase"] != "running" or lease["expires_at"] <= now:
-                try:
+            try:
+                if reapable(lease, now, self.vm_state):
                     self.destroy(lease["id"])
-                except Exception as exc:
-                    print(f"Reaper will retry {lease['id']}: {exc}", file=sys.stderr, flush=True)
+            except Exception as exc:
+                print(f"Reaper will retry {lease['id']}: {exc}", file=sys.stderr, flush=True)
         for path in self.spool.glob("*.result"):
             if path.stat().st_mtime < now - 900:
                 path.unlink(missing_ok=True)

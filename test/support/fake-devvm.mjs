@@ -86,6 +86,12 @@ switch (op) {
       if (!existsSync(f)) writeFileSync(f, l.id);
       if (settings.brokenGuestAlways || readFileSync(f, 'utf8') === l.id) fail('Could not open the guest egress tunnel (ssh exit 255; see tunnel.log)');
     }
+    // Simulate a host reboot: the first VM that receives this item's workspace is powered off (lease record kept).
+    if (settings.stoppedGuestFor && cmd.join(' ').includes(`work/${settings.stoppedGuestFor}'.bundle`)) {
+      const f = join(state, `stopped-${settings.stoppedGuestFor}`);
+      if (!existsSync(f)) { writeFileSync(f, l.id); writeFileSync(join(leaseDir(l.id), 'lease.json'), JSON.stringify({ ...l, vm_state: 'poweroff' })); }
+      if (readLease(l.id)?.vm_state === 'poweroff') fail('Could not open the guest egress tunnel (ssh exit 255; see tunnel.log)');
+    }
     process.exit(runIn(join(leaseDir(l.id), 'root'), cmd.join(' ') || 'true'));
   }
   case 'gate': {
