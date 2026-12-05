@@ -154,6 +154,24 @@ test('agent VMs: a guest that keeps failing before the run is replaced, not retr
   } finally { h.cleanup(); }
 });
 
+test('agent VMs (#116): a guest left powered off by a host reboot is rebuilt at once, without spending attempts', async () => {
+  const fake = installFake();
+  fake.setMode({ stoppedGuestFor: 'W-001' });
+  const h = vmHarness(fake);
+  try {
+    await h.sup.start();
+    const p0 = newDemoProject(h, DEMO_GOAL);
+    const p = await drive(h, done, p0.id, { maxTicks: 900, stepMs: 10_000 });
+    await h.sup.stop(10);
+    assert.equal(p.status, 'completed', p.status_reason ?? '');
+    assert.ok(h.ctx.db.get("SELECT 1 FROM events WHERE type='vm.lease_lost'"));
+    assert.ok(!h.ctx.db.get("SELECT 1 FROM events WHERE type='vm.lease_broken'"), 'a stopped guest is lost at once, not after two failures');
+    const w1 = h.ctx.db.get<{ id: string }>("SELECT id FROM work_items WHERE key='W-001'")!;
+    const worst = h.ctx.db.get<{ n: number }>("SELECT MAX(attempts) AS n FROM tasks WHERE work_item_id=? AND error_message LIKE '%egress tunnel%'", w1.id)!.n;
+    assert.ok(!worst, `no attempt spent on the stopped guest: ${worst}`);
+  } finally { h.cleanup(); }
+});
+
 test('agent VMs: when every new guest is broken too, the task dies after max_attempts instead of looping', async () => {
   const fake = installFake();
   fake.setMode({ brokenGuestFor: 'W-001', brokenGuestAlways: true });

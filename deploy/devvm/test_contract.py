@@ -2,7 +2,7 @@ import base64
 import struct
 import unittest
 
-from host import GAMING, check_budget, default_limits, disk_plan, gaming_limits, gaming_override, validate_lease
+from host import GAMING, check_budget, default_limits, disk_plan, gaming_limits, gaming_override, reapable, validate_lease
 
 
 def ssh_key():
@@ -43,6 +43,14 @@ class ContractTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_budget(spec(cpus=4), [spec(cpus=4)], limits, 12_000, 100)
 
+
+    def test_reaper_drops_leases_whose_vm_stopped(self):
+        live = {"phase": "running", "expires_at": 2000}
+        self.assertFalse(reapable(live, 1000, lambda lease: "running"))
+        for state in ("poweroff", "aborted", "saved", "absent"):
+            self.assertTrue(reapable(live, 1000, lambda lease: state))
+        self.assertTrue(reapable(live, 3000, lambda lease: "running"))
+        self.assertTrue(reapable({"phase": "deleting", "expires_at": 2000}, 1000, lambda lease: "running"))
 
     def test_gaming_mode_only_tightens_the_pool(self):
         base = dict(default_limits(48, 32768), total_ram_mib=38048, min_free_ram_mib=2048)
