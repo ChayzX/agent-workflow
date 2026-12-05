@@ -499,6 +499,9 @@ test('operator messages are bounded in prompts: item ones first, separate limits
     const task = { id: 't', kind: 'implement', role: w2.role, agent_id: null, work_item_id: w2.id, input: '{}', complexity: 'medium', project_id: p0.id } as never;
     const prompt = buildPrompt({ cfg: h.ctx.cfg, store: st, bus: wf.bus, project: p, task, agentName: 'x', resume: false, reconstructed: false, extra: {} }).prompt;
     const sec = prompt.slice(prompt.indexOf('Messages from the operator'));
+    assert.ok(prompt.includes('Engineering style') && prompt.includes('YAGNI'), 'code-writing tasks get the lean-engineering style');
+    const review = buildPrompt({ cfg: h.ctx.cfg, store: st, bus: wf.bus, project: p, task: { ...(task as object), kind: 'review', read_only: 1 } as never, agentName: 'x', resume: false, reconstructed: false, extra: {} }).prompt;
+    assert.ok(!review.includes('Engineering style') && /over-engineering as a low finding/.test(review), 'reviewers flag over-engineering without blocking');
     assert.ok(sec.includes('ITEM-NOTE'), 'the item note survives a burst of newer project-wide notes');
     assert.ok(sec.includes('PROJECT-NOTE 19'), 'newest project-wide note shown');
     assert.ok(!sec.includes('PROJECT-NOTE 0 '), 'oldest project-wide note dropped');
