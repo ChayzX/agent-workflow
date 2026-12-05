@@ -24,6 +24,15 @@ export const POLICIES = [
   'Your final answer must be a single JSON object that matches the required schema exactly.',
 ];
 
+/** Lean-engineering style for tasks that write code (condensed from the MIT-licensed "ponytail" agent rules). */
+export const ENGINEERING_STYLE = [
+  'Read the task and the code it touches and trace the real flow first; then take the first rung that holds: not needed at all (YAGNI) > reuse what this codebase already has > standard library > native platform feature > an already-installed dependency > one line > only then the minimum new code.',
+  'Bug fix = root cause: grep every caller of the function you change and fix the shared function once, not each symptom.',
+  'No unrequested abstractions, boilerplate, config knobs or "for later" scaffolding; no new dependency when a few lines do. Deletion over addition, boring over clever, fewest files, shortest working diff.',
+  'Mark a deliberate shortcut with a known ceiling with a `ponytail:` comment naming the ceiling and the upgrade path.',
+  'Never lazy about: understanding the problem, input validation at trust boundaries, error handling that prevents data loss, security, accessibility, and the tests the acceptance criteria and gates require.',
+];
+
 const READ_ONLY_POLICY = 'This is a READ-ONLY task: do not create, modify or delete any files.';
 
 export function renderSections(sections: Section[], maxChars: number): string {
@@ -94,6 +103,7 @@ export function buildPrompt(i: PromptInput): BuiltPrompt {
   const s: Section[] = [];
   s.push({ title: 'Role', priority: 0, body: `You are ${i.agentName}, the ${role.title} on project "${plan.product_name ?? project.name}". ${role.card}` });
   s.push({ title: 'Policies (enforced by the supervisor)', priority: 0, body: list(task.read_only ? [READ_ONLY_POLICY, ...POLICIES] : POLICIES) });
+  if (!task.read_only && (task.kind === 'implement' || task.kind === 'remediate')) s.push({ title: 'Engineering style', priority: 0, body: list(ENGINEERING_STYLE) });
   if (plan.summary && task.kind !== 'plan') s.push({ title: 'Product summary', priority: 3, body: plan.summary });
 
   switch (task.kind) {
@@ -121,7 +131,7 @@ export function buildPrompt(i: PromptInput): BuiltPrompt {
     }
     case 'review':
     case 'security_review':
-      s.push({ title: `Task: ${task.kind === 'review' ? 'independent code review' : 'security review'} of ${wi!.key} — ${wi!.title}`, priority: 0, body: reviewInstructions(task.kind === 'security_review') });
+      s.push({ title: `Task: ${task.kind === 'review' ? 'independent code review' : 'security review'} of ${wi!.key} — ${wi!.title}`, priority: 0, body: reviewInstructions(task.kind === 'security_review') + (task.kind === 'review' ? '\n- Report over-engineering as a low finding (it does not block approval): an unrequested abstraction, a new dependency where the standard library or an existing helper does the job, or code that duplicates something already in the codebase.' : '') });
       s.push({ title: 'Acceptance criteria to verify', priority: 0, body: list(json<string[]>(wi!.acceptance, [])) });
       s.push({ title: 'Diff under review (base…head)', priority: 1, body: i.extra.diff ?? '(no diff)' });
       break;
