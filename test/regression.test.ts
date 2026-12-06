@@ -487,6 +487,25 @@ test('unblocking a work item also releases items blocked only by it (transitivel
   } finally { h.cleanup(); }
 });
 
+test('a retried item with an old branch is brought up to date with the default branch before the agent starts', async () => {
+  const h = makeHarness(demoBehaviour());
+  try {
+    const p0 = newDemoProject(h, DEMO_GOAL);
+    await drive(h, (x) => x.status === 'completed', p0.id, { maxTicks: 900 });
+    const wf = h.sup.workflow; const st = wf.store; const p = st.project(p0.id)!;
+    const ws = wf.ws(p);
+    const main = await ws.head();
+    const root = (await ws.gitIn(ws.bare, ['rev-list', '--max-parents=0', main])).stdout.trim().split('\n')[0];
+    await ws.gitIn(ws.bare, ['branch', '-f', 'orch/stale-retry', root]); // as if cut before every later merge
+    const w1 = st.workItemByKey(p0.id, 'W-001')!;
+    await ws.removeWorktree('W-001');
+    h.ctx.db.run("UPDATE work_items SET status='ready', branch='orch/stale-retry' WHERE id=?", w1.id);
+    await (wf as unknown as { startImplementation(p: unknown, w: unknown): Promise<void> }).startImplementation(p, st.workItem(w1.id)!);
+    const up = await ws.gitIn(ws.bare, ['merge-base', '--is-ancestor', main, 'orch/stale-retry'], { allowFail: true });
+    assert.equal(up.code, 0, 'the retried branch contains the current default branch');
+  } finally { h.cleanup(); }
+});
+
 test('operator messages are bounded in prompts: item ones first, separate limits, older ones counted', async () => {
   const h = makeHarness(demoBehaviour());
   try {
