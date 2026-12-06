@@ -528,7 +528,7 @@ def image_build():
     value = uuid.uuid4().hex
     try:
         # host.py replaces the disk size with its smallest lease disk (a capture can never shrink).
-        lease = provision(value, 4, 8192, 8, 120, purpose="image")
+        lease = provision(value, 4, 4096, 8, 120, purpose="image")  # 4 GiB is ample for apt + npm, and fits beside busy agent VMs
         with script.open("rb") as body:
             done = subprocess.run(guest_ssh(lease, quiet=True) + ["dev@localhost", f"sudo PROXY={shlex.quote(proxy)} bash -s"],
                                   stdin=body, check=False).returncode
