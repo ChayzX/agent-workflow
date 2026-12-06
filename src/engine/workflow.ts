@@ -313,7 +313,13 @@ export class Workflow {
     const ws = this.ws(p);
     const base = await ws.head();
     const branch = w.branch ?? `orch/${w.key.toLowerCase()}-${slugify(w.title, 30)}`;
-    await ws.worktree(w.key, branch, base);
+    const wt = await ws.worktree(w.key, branch, base);
+    // A retried item (unblocked or re-dispatched) reuses its old branch, cut from an older default branch: bring the
+    // default branch in first, or the agent works without dependencies merged since. A conflict is left for integration.
+    if (w.branch) {
+      const m = await ws.mergeDefaultInto(wt.path);
+      if (!m.ok) await ws.gitIn(wt.path, ['merge', '--abort'], { allowFail: true });
+    }
     this.ctx.db.tx(() => {
       if (!this.store.transition(w.id, ['ready'], 'implementing', { branch, base_commit: base })) return;
       const n = this.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM tasks WHERE work_item_id=? AND kind='implement'", w.id)!.n;
