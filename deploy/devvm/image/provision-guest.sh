@@ -20,7 +20,8 @@ printf 'http_proxy=%s\nhttps_proxy=%s\nHTTP_PROXY=%s\nHTTPS_PROXY=%s\nNO_PROXY=l
 apt-get update -q
 apt-get install -y -q --no-install-recommends \
   git curl ca-certificates build-essential pkg-config python3 python3-pip python3-venv pipx \
-  nodejs npm jq ripgrep unzip xz-utils zip openssh-client procps
+  nodejs npm jq ripgrep unzip xz-utils zip openssh-client procps \
+  chromium fonts-liberation  # browser e2e and accessibility gates spawn `chromium`
 npm config --global set proxy "$PROXY"
 npm config --global set https-proxy "$PROXY"
 mkdir -p /etc/pip && printf '[global]\nproxy = %s\n' "$PROXY" > /etc/pip.conf
