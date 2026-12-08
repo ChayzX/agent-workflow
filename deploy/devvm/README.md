@@ -74,7 +74,7 @@ For a shell-free script, save the lease ID before provisioning and call `destroy
 
 ## Base image
 
-`devvm image-build` boots a builder VM, runs `image/provision-guest.sh` in it (git, build tools, Python, Node 22, Chromium for browser gates, Rust + Tauri 2 Linux build deps,
+`devvm image-build` boots a builder VM, runs `image/provision-guest.sh` in it (git, build tools, Python, Node 22, Chromium for browser gates, Rust stable + Tauri 2 Linux build deps (no rustup on agents' PATH: `rust-toolchain.toml` pins are ignored),
 Claude Code and Codex CLIs, proxy settings for apt/npm/pip; **no credentials**), and captures its disk as the new base
 image (`<DataRoot>\images\`, the newest three are kept; `images\current.json` points at the one in use). The
 `devvm-image.timer` user unit rebuilds it weekly. Set `"proxy": "http://<chasebot-ip>:3128"` in `config.json`.

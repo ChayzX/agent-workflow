@@ -23,6 +23,7 @@ apt-get install -y -q --no-install-recommends \
   nodejs npm jq ripgrep unzip xz-utils zip openssh-client procps \
   chromium fonts-liberation \
   libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev libssl-dev libdbus-1-dev librsvg2-dev xvfb xauth
+apt-get clean  # free the downloaded .debs now: the builder disk is small
 # chromium: browser e2e/accessibility gates spawn `chromium`. GTK/WebKitGTK/libsoup/OpenSSL/D-Bus + Xvfb: Tauri 2
 # desktop builds and headless smoke tests.
 
