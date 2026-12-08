@@ -29,7 +29,7 @@ apt-get install -y -q --no-install-recommends \
 # Rust (stable; Debian's rustc is too old for Tauri 2) installed system-wide, read-only for agents. Toolchain
 # binaries are linked into /usr/local/bin so they work without rustup env vars; each user's registry cache stays
 # in their own ~/.cargo.
-export RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo https_proxy=$PROXY http_proxy=$PROXY
+export RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo
 curl -fsSL --proto '=https' --tlsv1.2 https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal \
   --default-toolchain stable --component clippy,rustfmt
 /opt/cargo/bin/cargo install --locked cargo-audit
@@ -40,7 +40,7 @@ done
 ln -sf /opt/cargo/bin/cargo-audit /usr/local/bin/cargo-audit
 rm -rf /opt/cargo/registry /opt/cargo/git
 chmod -R a+rX /opt/rustup /opt/cargo
-unset RUSTUP_HOME CARGO_HOME https_proxy http_proxy
+unset RUSTUP_HOME CARGO_HOME
 npm config --global set proxy "$PROXY"
 npm config --global set https-proxy "$PROXY"
 mkdir -p /etc/pip && printf '[global]\nproxy = %s\n' "$PROXY" > /etc/pip.conf
