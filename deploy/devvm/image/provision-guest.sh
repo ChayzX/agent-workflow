@@ -21,7 +21,27 @@ apt-get update -q
 apt-get install -y -q --no-install-recommends \
   git curl ca-certificates build-essential pkg-config python3 python3-pip python3-venv pipx \
   nodejs npm jq ripgrep unzip xz-utils zip openssh-client procps \
-  chromium fonts-liberation  # browser e2e and accessibility gates spawn `chromium`
+  chromium fonts-liberation \
+  libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev libssl-dev libdbus-1-dev librsvg2-dev xvfb xauth
+apt-get clean  # free the downloaded .debs now: the builder disk is small
+# chromium: browser e2e/accessibility gates spawn `chromium`. GTK/WebKitGTK/libsoup/OpenSSL/D-Bus + Xvfb: Tauri 2
+# desktop builds and headless smoke tests.
+
+# Rust (stable; Debian's rustc is too old for Tauri 2) installed system-wide, read-only for agents. Toolchain
+# binaries are linked into /usr/local/bin so they work without rustup env vars; each user's registry cache stays
+# in their own ~/.cargo.
+export RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo
+curl -fsSL --proto '=https' --tlsv1.2 https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal \
+  --default-toolchain stable --component clippy,rustfmt
+/opt/cargo/bin/cargo install --locked cargo-audit
+TC=$(/opt/cargo/bin/rustup toolchain list | awk 'NR==1{print $1}')
+for b in cargo rustc rustdoc rustfmt cargo-fmt cargo-clippy clippy-driver; do
+  ln -sf "/opt/rustup/toolchains/$TC/bin/$b" /usr/local/bin/$b
+done
+ln -sf /opt/cargo/bin/cargo-audit /usr/local/bin/cargo-audit
+rm -rf /opt/cargo/registry /opt/cargo/git
+chmod -R a+rX /opt/rustup /opt/cargo
+unset RUSTUP_HOME CARGO_HOME
 npm config --global set proxy "$PROXY"
 npm config --global set https-proxy "$PROXY"
 mkdir -p /etc/pip && printf '[global]\nproxy = %s\n' "$PROXY" > /etc/pip.conf
@@ -30,7 +50,7 @@ if ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0
   npm install -g n && n 22
 fi
 npm install -g @anthropic-ai/claude-code @openai/codex
-claude --version && codex --version
+claude --version && codex --version && rustc --version && cargo audit --version
 
 # Generic image: no machine identity, logs or keys carried into clones.
 apt-get clean
