@@ -44,6 +44,11 @@ test('classify: real Codex usage-limit message → usage_limit with parsed local
   assert.ok(f.resetAt! > now);
 });
 
+test('classify: Codex refresh-token reuse (live, 2026-12-07) → auth, not a task failure', () => {
+  const live = 'Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.';
+  assert.equal(classifyText(live, Date.now()).cls, 'auth');
+});
+
 test('classify: real Codex 401 → auth (not usage)', () => {
   const ev = readFileSync(join(FIX, 'codex-exec-unauthenticated.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((e) => e.type === 'turn.failed');
   assert.equal(classifyText(ev.error.message, Date.now()).cls, 'auth');

@@ -99,7 +99,7 @@ function limitKind(text: string): string {
 
 const RULES: Array<[FailureClass, RegExp]> = [
   ['usage_limit', /usage limit|usageLimitExceeded|usage_limit_reached|limit reached|hit your (?:[\w-]+ )?limit|out of (?:usage|credits)|quota exceeded|insufficient_quota|plan limit|weekly limit|credits depleted/i],
-  ['auth', /\b401\b|unauthori[sz]ed|authentication[_ ](?:error|failed|required)|not logged in|please run \/?login|invalid api key|oauth token (?:has )?expired|token expired|login required|requiresOpenaiAuth|missing bearer/i],
+  ['auth', /\b401\b|unauthori[sz]ed|authentication[_ ](?:error|failed|required)|not logged in|please run \/?login|invalid api key|oauth token (?:has )?expired|token expired|login required|requiresOpenaiAuth|missing bearer|refresh token (?:was already used|has expired|is invalid)|access token could not be refreshed|log out and sign in again/i],
   ['context_overflow', /context window|contextWindowExceeded|prompt is too long|maximum context length|context_length_exceeded/i],
   ['rate_limit', /\b429\b|rate[ _-]?limit|too many requests|rateLimitExceeded/i],
   ['policy_refusal', /cyberPolicy|bioPolicy|misalignmentPolicy|usage policy|policy violation/i],
