@@ -84,11 +84,18 @@ claude setup-token                       # browser approval; prints a one-year t
 install -m 600 /dev/stdin ~/.orchestrator/secrets/claude-oauth-token    # paste the token, Enter, then Ctrl-D
 codex login --device-auth                # ChatGPT sign-in for the service user (writes ~/.codex/auth.json)
 install -m 600 ~/.codex/auth.json ~/.orchestrator/secrets/codex-auth.json
-orchestrator doctor                      # checks both copies, the VM backend and the egress proxy
+# Optional Gemini provider (providers.gemini.enabled, off by default; Google AI Pro plan):
+curl -fsSL https://antigravity.google/cli/install.sh | bash   # installs ~/.local/bin/agy
+agy                                      # choose Google OAuth, open the printed URL elsewhere, paste the code back
+install -m 600 ~/.gemini/antigravity-cli/antigravity-oauth-token ~/.orchestrator/secrets/gemini-oauth-token.json
+orchestrator doctor                      # checks the credential copies, the VM backend and the egress proxy
 ```
 
 - `orchestrator status` lists the agent VMs and says when work is waiting for the VM host.
 - Gaming: `devvm pause` closes admission; work queues durably and resumes after `devvm resume`.
+- Gemini VMs get `useG1Credits: false` (no paid AI-credit fallback). Gemini has no read-only mode that can
+  still run commands, so each Gemini read-only task gets a review VM of its own (destroyed once idle), and
+  review copies drop `.gemini` and `.agents`. Every agent VM holds the Google sign-in, like the other providers' credentials.
 - A missing or unsafe credential copy raises a `provider_reauthentication` approval naming the file.
 
 ## Notifications and escalation (waits on the operator)

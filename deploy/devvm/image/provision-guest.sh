@@ -50,7 +50,10 @@ if ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0
   npm install -g n && n 22
 fi
 npm install -g @anthropic-ai/claude-code @openai/codex
-claude --version && codex --version && rustc --version && cargo audit --version
+# Antigravity CLI (Gemini provider): the official installer checks the binary's sha512 against Google's release manifest.
+curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir /usr/local/bin
+rm -rf /root/.gemini /root/.cache/antigravity
+claude --version && codex --version && agy --version && rustc --version && cargo audit --version
 
 # Generic image: no machine identity, logs or keys carried into clones.
 apt-get clean

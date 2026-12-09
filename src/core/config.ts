@@ -120,6 +120,7 @@ export function defaultConfig(home = defaultHome()): Config {
     providers: {
       claude: { ...baseProvider('claude'), models: { low: 'haiku', medium: 'sonnet', high: 'opus' }, maxTurns: 120, nativeRetryWaitMs: 10 * 60_000 },
       codex: { ...baseProvider('codex') },
+      gemini: { ...baseProvider('agy'), enabled: false },
       simulated: { ...baseProvider('simulated'), enabled: false },
     },
     routing: { crossProviderReview: true, failoverAfterMinutes: 30, preferOrder: ['codex', 'claude'] },

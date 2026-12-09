@@ -4,6 +4,7 @@ import { agentEnv, SandboxUnavailableError, wrapAgentCommand } from '../security
 import { paths } from '../core/config.js';
 import { ClaudeAdapter } from './claude.js';
 import { CodexAdapter } from './codex.js';
+import { GeminiAdapter } from './gemini.js';
 import type { ProviderAdapter } from './types.js';
 
 /** Build adapters for enabled real providers. Future providers register here. */
@@ -20,6 +21,7 @@ export function buildAdapters(cfg: Config, clock: Clock): Map<string, ProviderAd
     };
     if (id === 'claude') m.set(id, new ClaudeAdapter(pc, clock, agentEnv(cfg, 'claude'), quickWrap));
     else if (id === 'codex') m.set(id, new CodexAdapter(pc, clock, agentEnv(cfg, 'codex'), quickWrap));
+    else if (id === 'gemini') m.set(id, new GeminiAdapter(pc, clock, agentEnv(cfg, 'gemini'), quickWrap));
   }
   return m;
 }

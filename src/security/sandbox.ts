@@ -16,12 +16,12 @@ const PROVIDER_ALLOW: Record<string, string[]> = {
 };
 // Never forwarded to agents, regardless of configuration.
 const DENY = /^(GITHUB_TOKEN|GH_TOKEN|GH_ENTERPRISE_TOKEN|ORCH_.*TOKEN.*|AWS_.*|AZURE_.*|GOOGLE_APPLICATION_CREDENTIALS|OCI_.*|KUBECONFIG|SSH_AUTH_SOCK|NPM_TOKEN|.*_SECRET.*|.*PASSWORD.*)$/;
-const BILLING_KEYS = /^(ANTHROPIC_API_KEY|OPENAI_API_KEY|CODEX_API_KEY)$/;
+const BILLING_KEYS = /^(ANTHROPIC_API_KEY|OPENAI_API_KEY|CODEX_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY)$/;
 
 /** Allowlisted environment for agent processes: no GitHub/cloud credentials, no API keys unless authorized. */
 export function agentEnv(cfg: Config, provider: string, extra: Record<string, string> = {}, source: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const pc = cfg.providers[provider];
-  const billingKeys = pc?.allowApiKeyBilling ? (provider === 'claude' ? ['ANTHROPIC_API_KEY'] : provider === 'codex' ? ['OPENAI_API_KEY', 'CODEX_API_KEY'] : []) : [];
+  const billingKeys = pc?.allowApiKeyBilling ? (provider === 'claude' ? ['ANTHROPIC_API_KEY'] : provider === 'codex' ? ['OPENAI_API_KEY', 'CODEX_API_KEY'] : provider === 'gemini' ? ['GEMINI_API_KEY', 'GOOGLE_API_KEY'] : []) : [];
   const allow = new Set([...BASE_ALLOW, ...NETWORK_ALLOW, ...(PROVIDER_ALLOW[provider] ?? []), ...(pc?.envPassthrough ?? []), ...billingKeys]);
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(source)) {

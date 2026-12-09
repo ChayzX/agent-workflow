@@ -55,6 +55,8 @@ export interface ExecRequest {
   /** True when the supervisor's OS sandbox makes the working tree and repository read-only (bubblewrap). Read-only
    *  tasks may then run commands (tests, scripts) because writes are impossible, matching Codex `-s read-only`. */
   osReadOnly?: boolean;
+  /** True when the working directory is thrown away or re-synced before the next task (read-only work in a VM). */
+  disposableWorkdir?: boolean;
   meta: { taskId: string; taskKind: TaskKind; role: RoleId; projectId: string; workItemKey?: string | null; attempt: number; agentId?: string | null };
 }
 

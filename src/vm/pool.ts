@@ -57,10 +57,11 @@ export class VmCredentialError extends Error {
 const REMOTE_ENV = /^(ORCH_TASK_ID|CI|LANG|TZ|CLAUDE_CODE_RETRY_WATCHDOG|CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS)$/;
 const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 const LEASE_ID = /^[0-9a-f]{32}$/;
+const RETIRED = 'retired';
 const DIR_NAME = /[^A-Za-z0-9_.-]/g;
 
-export function credentialFiles(ctx: Ctx): { claude: string; codex: string } {
-  return { claude: join(ctx.paths.secrets, 'claude-oauth-token'), codex: join(ctx.paths.secrets, 'codex-auth.json') };
+export function credentialFiles(ctx: Ctx): { claude: string; codex: string; gemini: string } {
+  return { claude: join(ctx.paths.secrets, 'claude-oauth-token'), codex: join(ctx.paths.secrets, 'codex-auth.json'), gemini: join(ctx.paths.secrets, 'gemini-oauth-token.json') };
 }
 
 /** A secret source must be a regular file readable only by the service user. */
@@ -145,8 +146,13 @@ export class VmPool {
   }
 
   /** The lease a task runs in, claimed for the caller (release() it when done). Provisions or adopts when there is none. */
-  async leaseFor(task: TaskRow): Promise<LeaseRow> {
-    const lease = await this.findOrObtain(task);
+  async leaseFor(task: TaskRow, provider?: string): Promise<LeaseRow> {
+    // Gemini has no read-only mode that can still run commands, so its read-only tasks run with every tool and could
+    // change the guest outside their directory (other providers' config, git config, other reviews). They get a
+    // review VM of their own that no other task uses and that is destroyed once idle.
+    const lease = provider === 'gemini' && task.read_only
+      ? await this.provision('review', task.project_id, null, 1, `${RETIRED}: dedicated to one Gemini read-only task`)
+      : await this.findOrObtain(task);
     this.claim(lease.id);
     return lease;
   }
@@ -158,7 +164,7 @@ export class VmPool {
     if (pending) return pending;
     const existing = purpose === 'work'
       ? this.ctx.db.get<LeaseRow>("SELECT * FROM vm_leases WHERE work_item_id=? AND purpose='work' AND status='ready' ORDER BY created_at DESC LIMIT 1", task.work_item_id)
-      : this.ctx.db.get<LeaseRow>("SELECT * FROM vm_leases WHERE project_id=? AND purpose='review' AND status='ready' ORDER BY created_at DESC LIMIT 1", task.project_id);
+      : this.ctx.db.get<LeaseRow>(`SELECT * FROM vm_leases WHERE project_id=? AND purpose='review' AND status='ready' AND COALESCE(error,'') NOT LIKE '${RETIRED}%' ORDER BY created_at DESC LIMIT 1`, task.project_id);
     if (existing) return existing;
     const p = this.obtain(purpose, task).finally(() => this.provisioning.delete(key));
     this.provisioning.set(key, p);
@@ -180,7 +186,7 @@ export class VmPool {
     return this.provision(purpose, purpose === 'warm' ? null : task.project_id, purpose === 'work' ? task.work_item_id : null, prior + 1);
   }
 
-  async provision(purpose: LeasePurpose, projectId: string | null, workItemId: string | null, generation = 1): Promise<LeaseRow> {
+  async provision(purpose: LeasePurpose, projectId: string | null, workItemId: string | null, generation = 1, retired: string | null = null): Promise<LeaseRow> {
     const holdOnFailure = purpose !== 'warm'; // a spare that cannot be booted never stops real work
     const problem = checkDevVmExecutable(this.ctx.cfg.vm.command);
     if (problem) { this.hold(`VM backend unusable: ${problem}`); throw new VmWaitError(problem, this.ctx.cfg.vm.unavailableRetryMin * 60_000); }
@@ -189,8 +195,8 @@ export class VmPool {
     if (!LEASE_ID.test(id)) throw new Error('lease id generation failed');
     const now = this.ctx.clock.now();
     // Recorded BEFORE the VM exists, so a crash mid-provision leaves a row the next start reaps.
-    this.ctx.db.run('INSERT INTO vm_leases(id, project_id, work_item_id, purpose, status, cpus, ram_mib, disk_gib, expires_at, generation, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
-      id, projectId, workItemId, purpose, 'provisioning', size.cpus, size.ramMib, size.diskGib, null, generation, now, now);
+    this.ctx.db.run('INSERT INTO vm_leases(id, project_id, work_item_id, purpose, status, cpus, ram_mib, disk_gib, expires_at, generation, error, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      id, projectId, workItemId, purpose, 'provisioning', size.cpus, size.ramMib, size.diskGib, null, generation, retired, now, now);
     const r = await this.call(['provision', '--id', id, '--cpus', String(size.cpus), '--ram-mib', String(size.ramMib), '--disk-gib', String(size.diskGib), '--ttl-minutes', String(this.ctx.cfg.vm.agent.ttlMinutes)], { timeoutMs: PROVISION_TIMEOUT_MS });
     if (r.code !== 0) {
       this.setRow(id, { status: 'gone', error: r.stderr.slice(0, 500) });
@@ -232,6 +238,13 @@ export class VmPool {
       checkCodexAuth(auth, files.codex, !!this.ctx.cfg.providers.codex?.allowApiKeyBilling);
       const r = await this.call(['ssh', id, '--', 'umask 077; mkdir -p "$HOME/.codex" && cat > "$HOME/.codex/auth.json"'], { stdin: auth, timeoutMs: 120_000 });
       if (r.code !== 0) throw new Error(`codex credential copy failed (exit ${r.code})`);
+    }
+    if (want('gemini')) {
+      const token = readSecret(files.gemini, 'Gemini credential (antigravity-oauth-token from an interactive `agy` sign-in)');
+      checkGeminiToken(token, files.gemini);
+      // useG1Credits=false: never fall back to paid AI credits when the plan quota runs out.
+      const r = await this.call(['ssh', id, '--', 'umask 077; d="$HOME/.gemini/antigravity-cli"; mkdir -p "$d" && cat > "$d/antigravity-oauth-token" && printf %s \'{"useG1Credits":false}\' > "$d/settings.json"'], { stdin: token, timeoutMs: 120_000 });
+      if (r.code !== 0) throw new Error(`gemini credential copy failed (exit ${r.code})`);
     }
   }
 
@@ -303,7 +316,7 @@ export class VmPool {
         `  git -c advice.detachedHead=false checkout -q -f --detach ${q(head)}; git clean -qfdx`,
         `  if [ -s "$HOME"/${d}.pending ]; then git apply --binary --whitespace=nowarn "$HOME"/${d}.pending; fi`,
         // Reviewers never load project-level agent config an implementer could have committed (hooks, MCP servers).
-        opts.readOnly ? '  rm -rf .claude .mcp.json .codex' : '  :',
+        opts.readOnly ? '  rm -rf .claude .mcp.json .codex .gemini .agents' : '  :',
         `  echo ${q(marker)} > .git/orch-synced`,
         'fi',
         `rm -f "$HOME"/${d}.pending`,
@@ -423,7 +436,7 @@ export class VmPool {
       'set -e', 'umask 077', 'mkdir -p "$HOME/.orch"', ...files,
       `cd "$HOME"/${q(dir)}`,
       'if [ -f "$HOME/.orch/credentials.env" ]; then set -a; . "$HOME/.orch/credentials.env"; set +a; fi',
-      'unset ANTHROPIC_API_KEY OPENAI_API_KEY CODEX_API_KEY GITHUB_TOKEN GH_TOKEN',
+      'unset ANTHROPIC_API_KEY OPENAI_API_KEY CODEX_API_KEY GEMINI_API_KEY GOOGLE_API_KEY GITHUB_TOKEN GH_TOKEN',
       `export HTTPS_PROXY=${q(proxy)} HTTP_PROXY=${q(proxy)} https_proxy=${q(proxy)} http_proxy=${q(proxy)} NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1 ${vars.join(' ')}`,
       // Run the CLI as a job (stdin kept) so its pid can be stopped later, and keep exit statuses 75/255 for the
       // transport: a CLI that itself exits with them is reported as 1.
@@ -476,6 +489,7 @@ export class VmPool {
   }
 
   private destroyReason(l: LeaseRow, runnableWork: boolean): string | null {
+    if (l.error?.startsWith(RETIRED)) return l.error;
     if (l.purpose === 'work') {
       const w = l.work_item_id ? this.ctx.db.get<{ status: string }>('SELECT status FROM work_items WHERE id=?', l.work_item_id) : undefined;
       if (!w || ['merged', 'done', 'cancelled', 'blocked'].includes(w.status)) return `work item ${w?.status ?? 'gone'}`;
@@ -583,4 +597,11 @@ export function checkCodexAuth(raw: string, where: string, allowApiKeyBilling: b
   try { j = JSON.parse(raw); } catch { throw new VmCredentialError(`${where} is not valid JSON`); }
   const apiKey = !!j.OPENAI_API_KEY || /api.?key/i.test(j.auth_mode ?? '') || !j.tokens;
   if (apiKey && !allowApiKeyBilling) throw new VmCredentialError(`${where} is API-key authentication (or has no ChatGPT tokens); API billing is not authorized (providers.codex.allowApiKeyBilling). Use \`codex login --device-auth\`.`);
+}
+
+/** The Antigravity sign-in file: OAuth tokens from a Google account sign-in, never an API key. */
+export function checkGeminiToken(raw: string, where: string): void {
+  let j: { token?: { refresh_token?: unknown } };
+  try { j = JSON.parse(raw); } catch { throw new VmCredentialError(`${where} is not valid JSON`); }
+  if (typeof j.token?.refresh_token !== 'string') throw new VmCredentialError(`${where} has no Google OAuth refresh token: copy ~/.gemini/antigravity-cli/antigravity-oauth-token after an interactive \`agy\` sign-in`);
 }

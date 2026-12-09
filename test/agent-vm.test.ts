@@ -91,7 +91,7 @@ test('agent VMs: work leases per item (released while it waits); bundle in, patc
     assert.ok(!argv.includes(GH_TOKEN), 'GitHub token never sent');
     assert.ok(!argv.includes(OAUTH), 'credentials only travel on stdin');
     assert.ok(!argv.includes('codex-' + 'y'.repeat(40)));
-    assert.match(argv, /unset ANTHROPIC_API_KEY OPENAI_API_KEY CODEX_API_KEY GITHUB_TOKEN GH_TOKEN/);
+    assert.match(argv, /unset ANTHROPIC_API_KEY OPENAI_API_KEY CODEX_API_KEY GEMINI_API_KEY GOOGLE_API_KEY GITHUB_TOKEN GH_TOKEN/);
     assert.match(argv, /HTTPS_PROXY='http:\/\/192\.0\.2\.1:3128'/, 'every agent command goes through the egress proxy');
     assert.ok(db.get("SELECT 1 FROM audit_log WHERE action='security.agent_backend'"), 'agent backend audited at start');
   } finally { delete process.env.GITHUB_TOKEN; h.cleanup(); }
@@ -655,4 +655,24 @@ test('agent VMs: only devvm\'s own guest-transport line counts as a broken guest
   assert.ok(GUEST_TRANSPORT.test('some output\ndevvm: Could not open the guest egress tunnel (ssh exit 1; see /x/tunnel.log)'));
   assert.ok(!GUEST_TRANSPORT.test('error: patch failed: devvm: Could not open the guest egress tunnel (ssh exit 255; x:1'), 'an agent-chosen path inside a git error');
   assert.ok(!GUEST_TRANSPORT.test('error: (ssh exit 255): patch does not apply'));
+});
+
+test('agent VMs: a Gemini read-only task gets a review VM of its own, never shared, destroyed once idle', async () => {
+  const fake = installFake();
+  const h = vmHarness(fake);
+  try {
+    const pool = h.sup.vmPool;
+    const shared = await pool.provision('review', 'p1', null);
+    const task = { project_id: 'p1', work_item_id: null, read_only: 1 } as unknown as Parameters<typeof pool.leaseFor>[0];
+    const g = await pool.leaseFor(task, 'gemini');
+    assert.notEqual(g.id, shared.id, 'Gemini never runs in the shared review VM');
+    const other = await pool.leaseFor(task, 'claude');
+    assert.equal(other.id, shared.id, 'other read-only tasks never get the Gemini VM');
+    pool.release(other.id);
+    await pool.reconcile({ runnableWork: true });
+    assert.equal(h.ctx.db.get<{ status: string }>('SELECT status FROM vm_leases WHERE id=?', g.id)!.status, 'ready', 'kept while in use');
+    pool.release(g.id);
+    await pool.reconcile({ runnableWork: true });
+    assert.equal(h.ctx.db.get<{ status: string }>('SELECT status FROM vm_leases WHERE id=?', g.id)!.status, 'gone');
+  } finally { h.cleanup(); }
 });
