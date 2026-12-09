@@ -469,7 +469,7 @@ export class Supervisor {
     if (this.vmPool.enabled && !local) {
       const keepAlive = setInterval(() => { if (!ctx.queue.heartbeat(task.id, this.instanceId, ctx.cfg.supervisor.leaseMs, null)) ac.abort(); }, ctx.cfg.supervisor.heartbeatMs);
       try {
-        const lease = await this.vmPool.leaseFor(task);
+        const lease = await this.vmPool.leaseFor(task, route.provider);
         claimed = lease.id; // claimed before the workspace sync, so housekeeping cannot destroy it under us
         const dir = this.vmPool.guestDir(task, cwd);
         const head = await this.vmPool.syncIn(lease, this.workflow.ws(project), cwd, dir, { readOnly: !!task.read_only });

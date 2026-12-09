@@ -62,6 +62,8 @@ export class GeminiAdapter implements ProviderAdapter {
     // agy has no read-only mode that still lets the agent run commands (`--mode plan` denies them and the run ends
     // with no answer). Read-only tasks therefore run with all tools only where writes cannot matter: a VM review
     // directory that is re-synced before every read-only task, or a bubblewrap read-only mount.
+    // ponytail: refused here (tool_missing parks Gemini for a while) rather than skipped by the router; only reachable
+    // with the local backend and agentSandbox="none". Teach the router about sandboxModes if that setup is used.
     if (req.mode === 'read-only' && !req.osReadOnly && !req.disposableWorkdir) throw new Error('read-only tasks need a disposable or read-only working directory for Gemini');
     if (req.mode === 'none') throw new Error('Gemini cannot run tool-less tasks');
     const args = ['--output-format', 'json', '--dangerously-skip-permissions', '--disable-slash-commands'];
@@ -127,12 +129,13 @@ export interface GeminiEnvelope {
   command?: { data?: { groups?: Array<{ name?: string; buckets?: GeminiBucket[] }> } };
 }
 
-/** The envelope is the last JSON object on stdout (diagnostics go to stderr). */
+/** The envelope is the JSON object on stdout; diagnostics go to stderr. Tolerate stray lines before it. */
 export function parseEnvelope(stdout: string): GeminiEnvelope | null {
   const t = stdout.trim();
-  const i = t.indexOf('{');
-  if (i < 0) return null;
-  try { return JSON.parse(t.slice(i)); } catch { return null; }
+  for (let i = t.indexOf('{'); i >= 0; i = t.indexOf('\n{', i + 1) + 1 || -1) {
+    try { return JSON.parse(t.slice(i)); } catch { /* try the next line that starts an object */ }
+  }
+  return null;
 }
 
 export function interpretGeminiUsage(env: GeminiEnvelope): CapacityProbe {

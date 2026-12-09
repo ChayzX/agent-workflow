@@ -656,3 +656,23 @@ test('agent VMs: only devvm\'s own guest-transport line counts as a broken guest
   assert.ok(!GUEST_TRANSPORT.test('error: patch failed: devvm: Could not open the guest egress tunnel (ssh exit 255; x:1'), 'an agent-chosen path inside a git error');
   assert.ok(!GUEST_TRANSPORT.test('error: (ssh exit 255): patch does not apply'));
 });
+
+test('agent VMs: a Gemini read-only task gets a review VM of its own, never shared, destroyed once idle', async () => {
+  const fake = installFake();
+  const h = vmHarness(fake);
+  try {
+    const pool = h.sup.vmPool;
+    const shared = await pool.provision('review', 'p1', null);
+    const task = { project_id: 'p1', work_item_id: null, read_only: 1 } as unknown as Parameters<typeof pool.leaseFor>[0];
+    const g = await pool.leaseFor(task, 'gemini');
+    assert.notEqual(g.id, shared.id, 'Gemini never runs in the shared review VM');
+    const other = await pool.leaseFor(task, 'claude');
+    assert.equal(other.id, shared.id, 'other read-only tasks never get the Gemini VM');
+    pool.release(other.id);
+    await pool.reconcile({ runnableWork: true });
+    assert.equal(h.ctx.db.get<{ status: string }>('SELECT status FROM vm_leases WHERE id=?', g.id)!.status, 'ready', 'kept while in use');
+    pool.release(g.id);
+    await pool.reconcile({ runnableWork: true });
+    assert.equal(h.ctx.db.get<{ status: string }>('SELECT status FROM vm_leases WHERE id=?', g.id)!.status, 'gone');
+  } finally { h.cleanup(); }
+});

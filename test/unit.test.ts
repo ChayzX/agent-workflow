@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { classifyText, parseClockTime, parseRelativeDuration, classifyCodexErrorInfo } from '../src/providers/classify.js';
 import { ClaudeAdapter, parseClaudeRateLimit } from '../src/providers/claude.js';
 import { CodexAdapter, interpretCodexRateLimits, strictSchema, extractJson } from '../src/providers/codex.js';
-import { GeminiAdapter, interpretGeminiUsage } from '../src/providers/gemini.js';
+import { GeminiAdapter, interpretGeminiUsage, parseEnvelope } from '../src/providers/gemini.js';
 import { checkGeminiToken } from '../src/vm/pool.js';
 import { ManualClock } from '../src/core/clock.js';
 import { defaultConfig, validateConfig } from '../src/core/config.js';
@@ -564,5 +564,6 @@ test('gemini adapter: stdin prompt, schema output, soft-deny, eligibility and qu
   assert.equal(out.available, false);
   assert.equal(out.resetAt, Date.parse('2026-12-15T09:37:52Z'));
   checkGeminiToken('{"token":{"refresh_token":"r"}}', 'f');
+  assert.equal(parseEnvelope('note {x}\n{"status":"SUCCESS"}')?.status, 'SUCCESS');
   assert.throws(() => checkGeminiToken('{"api_key":"k"}', 'f'), /no Google OAuth refresh token/);
 });

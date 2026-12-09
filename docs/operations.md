@@ -94,7 +94,8 @@ orchestrator doctor                      # checks the credential copies, the VM 
 - `orchestrator status` lists the agent VMs and says when work is waiting for the VM host.
 - Gaming: `devvm pause` closes admission; work queues durably and resumes after `devvm resume`.
 - Gemini VMs get `useG1Credits: false` (no paid AI-credit fallback). Gemini has no read-only mode that can
-  still run commands, so its read-only tasks rely on the VM review directory being re-synced before each task.
+  still run commands, so each Gemini read-only task gets a review VM of its own (destroyed once idle), and
+  review copies drop `.gemini` and `.agents`. Every agent VM holds the Google sign-in, like the other providers' credentials.
 - A missing or unsafe credential copy raises a `provider_reauthentication` approval naming the file.
 
 ## Notifications and escalation (waits on the operator)
