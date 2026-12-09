@@ -91,7 +91,7 @@ test('agent VMs: work leases per item (released while it waits); bundle in, patc
     assert.ok(!argv.includes(GH_TOKEN), 'GitHub token never sent');
     assert.ok(!argv.includes(OAUTH), 'credentials only travel on stdin');
     assert.ok(!argv.includes('codex-' + 'y'.repeat(40)));
-    assert.match(argv, /unset ANTHROPIC_API_KEY OPENAI_API_KEY CODEX_API_KEY GITHUB_TOKEN GH_TOKEN/);
+    assert.match(argv, /unset ANTHROPIC_API_KEY OPENAI_API_KEY CODEX_API_KEY GEMINI_API_KEY GOOGLE_API_KEY GITHUB_TOKEN GH_TOKEN/);
     assert.match(argv, /HTTPS_PROXY='http:\/\/192\.0\.2\.1:3128'/, 'every agent command goes through the egress proxy');
     assert.ok(db.get("SELECT 1 FROM audit_log WHERE action='security.agent_backend'"), 'agent backend audited at start');
   } finally { delete process.env.GITHUB_TOKEN; h.cleanup(); }

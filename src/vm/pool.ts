@@ -59,8 +59,8 @@ const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 const LEASE_ID = /^[0-9a-f]{32}$/;
 const DIR_NAME = /[^A-Za-z0-9_.-]/g;
 
-export function credentialFiles(ctx: Ctx): { claude: string; codex: string } {
-  return { claude: join(ctx.paths.secrets, 'claude-oauth-token'), codex: join(ctx.paths.secrets, 'codex-auth.json') };
+export function credentialFiles(ctx: Ctx): { claude: string; codex: string; gemini: string } {
+  return { claude: join(ctx.paths.secrets, 'claude-oauth-token'), codex: join(ctx.paths.secrets, 'codex-auth.json'), gemini: join(ctx.paths.secrets, 'gemini-oauth-token.json') };
 }
 
 /** A secret source must be a regular file readable only by the service user. */
@@ -232,6 +232,13 @@ export class VmPool {
       checkCodexAuth(auth, files.codex, !!this.ctx.cfg.providers.codex?.allowApiKeyBilling);
       const r = await this.call(['ssh', id, '--', 'umask 077; mkdir -p "$HOME/.codex" && cat > "$HOME/.codex/auth.json"'], { stdin: auth, timeoutMs: 120_000 });
       if (r.code !== 0) throw new Error(`codex credential copy failed (exit ${r.code})`);
+    }
+    if (want('gemini')) {
+      const token = readSecret(files.gemini, 'Gemini credential (antigravity-oauth-token from an interactive `agy` sign-in)');
+      checkGeminiToken(token, files.gemini);
+      // useG1Credits=false: never fall back to paid AI credits when the plan quota runs out.
+      const r = await this.call(['ssh', id, '--', 'umask 077; d="$HOME/.gemini/antigravity-cli"; mkdir -p "$d" && cat > "$d/antigravity-oauth-token" && printf %s \'{"useG1Credits":false}\' > "$d/settings.json"'], { stdin: token, timeoutMs: 120_000 });
+      if (r.code !== 0) throw new Error(`gemini credential copy failed (exit ${r.code})`);
     }
   }
 
@@ -423,7 +430,7 @@ export class VmPool {
       'set -e', 'umask 077', 'mkdir -p "$HOME/.orch"', ...files,
       `cd "$HOME"/${q(dir)}`,
       'if [ -f "$HOME/.orch/credentials.env" ]; then set -a; . "$HOME/.orch/credentials.env"; set +a; fi',
-      'unset ANTHROPIC_API_KEY OPENAI_API_KEY CODEX_API_KEY GITHUB_TOKEN GH_TOKEN',
+      'unset ANTHROPIC_API_KEY OPENAI_API_KEY CODEX_API_KEY GEMINI_API_KEY GOOGLE_API_KEY GITHUB_TOKEN GH_TOKEN',
       `export HTTPS_PROXY=${q(proxy)} HTTP_PROXY=${q(proxy)} https_proxy=${q(proxy)} http_proxy=${q(proxy)} NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1 ${vars.join(' ')}`,
       // Run the CLI as a job (stdin kept) so its pid can be stopped later, and keep exit statuses 75/255 for the
       // transport: a CLI that itself exits with them is reported as 1.
@@ -583,4 +590,11 @@ export function checkCodexAuth(raw: string, where: string, allowApiKeyBilling: b
   try { j = JSON.parse(raw); } catch { throw new VmCredentialError(`${where} is not valid JSON`); }
   const apiKey = !!j.OPENAI_API_KEY || /api.?key/i.test(j.auth_mode ?? '') || !j.tokens;
   if (apiKey && !allowApiKeyBilling) throw new VmCredentialError(`${where} is API-key authentication (or has no ChatGPT tokens); API billing is not authorized (providers.codex.allowApiKeyBilling). Use \`codex login --device-auth\`.`);
+}
+
+/** The Antigravity sign-in file: OAuth tokens from a Google account sign-in, never an API key. */
+export function checkGeminiToken(raw: string, where: string): void {
+  let j: { token?: { refresh_token?: unknown } };
+  try { j = JSON.parse(raw); } catch { throw new VmCredentialError(`${where} is not valid JSON`); }
+  if (typeof j.token?.refresh_token !== 'string') throw new VmCredentialError(`${where} has no Google OAuth refresh token: copy ~/.gemini/antigravity-cli/antigravity-oauth-token after an interactive \`agy\` sign-in`);
 }

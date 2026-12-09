@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { classifyText, parseClockTime, parseRelativeDuration, classifyCodexErrorInfo } from '../src/providers/classify.js';
 import { ClaudeAdapter, parseClaudeRateLimit } from '../src/providers/claude.js';
 import { CodexAdapter, interpretCodexRateLimits, strictSchema, extractJson } from '../src/providers/codex.js';
+import { GeminiAdapter, interpretGeminiUsage } from '../src/providers/gemini.js';
+import { checkGeminiToken } from '../src/vm/pool.js';
 import { ManualClock } from '../src/core/clock.js';
 import { defaultConfig, validateConfig } from '../src/core/config.js';
 import { Db } from '../src/core/db.js';
@@ -529,4 +531,38 @@ test('router: the escalation model is a last resort only (re-implementation afte
   assert.throws(() => validateConfig(bad), /models.escalation must be a model name/);
   const claude = new Router(defaultConfig(), new Map(), { modelLimited: () => false } as never, null as never);
   assert.equal((claude as unknown as { pickModel(p: string, c: string, t: object): { model: string } | null }).pickModel('claude', 'high', t('implement', { escalated: true }))?.model, 'opus', 'no escalation model: high tier');
+});
+
+test('gemini adapter: stdin prompt, schema output, soft-deny, eligibility and quota failures, usage probe', async () => {
+  const d = tmp();
+  const cfg = defaultConfig(d);
+  assert.equal(cfg.providers.gemini?.enabled, false);
+  const meta = { taskId: 't', taskKind: 'review' as const, role: 'r', projectId: 'p', attempt: 1 };
+  const run = (script: string, mode: 'read-only' | 'workspace-write' = 'workspace-write', extra = {}) => {
+    const a = new GeminiAdapter({ ...cfg.providers.gemini!, command: fakeCli(d, `agy${Math.random()}`, script) }, new ManualClock(), {});
+    return a.execute({ prompt: 'PROMPT', cwd: d, mode, timeoutMs: 10000, env: { PATH: process.env.PATH! }, meta, ...extra });
+  };
+  // The prompt arrives on stdin and the schema is passed by path.
+  const ok = await run(`p=$(cat); s=""; while [ $# -gt 0 ]; do [ "$1" = --json-schema ] && s=$(cat "$2"); shift; done; [ "$p" = PROMPT ] && [ -n "$s" ] || exit 9; echo '{"status":"SUCCESS","response":"r","structured_output":{"answer":42},"usage":{"input_tokens":5,"output_tokens":2}}'`,
+    'read-only', { outputSchema: { type: 'object' }, disposableWorkdir: true });
+  assert.equal(ok.ok, true);
+  assert.deepEqual(ok.structured, { answer: 42 });
+  assert.equal(ok.usage?.inputTokens, 5);
+  // Read-only work needs a working directory whose writes cannot matter.
+  assert.equal((await run('exit 0', 'read-only')).failure?.cls, 'tool_missing');
+  // A tool auto-denied in headless mode exits 0 with no answer: that is not a success.
+  const denied = await run(`cat >/dev/null; echo 'jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.' >&2; echo '{"status":"SUCCESS","response":""}'`);
+  assert.equal(denied.failure?.cls, 'invalid_output');
+  const elig = await run(`cat >/dev/null; echo '{"status":"ERROR","response":"","error":"Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue."}'; exit 1`);
+  assert.equal(elig.failure?.cls, 'auth');
+  const quota = await run(`cat >/dev/null; echo '{"status":"ERROR","response":"","error":"Individual quota reached. Resets in 3 hours."}'; exit 1`);
+  assert.equal(quota.failure?.cls, 'usage_limit');
+  assert.equal(quota.rateLimits[0]?.status, 'rejected');
+  const usage = (remaining: number) => interpretGeminiUsage({ status: 'SUCCESS', command: { data: { groups: [{ buckets: [{ id: 'gemini-weekly', window: 'weekly', remaining_fraction: remaining, reset_time: '2026-12-15T09:37:52Z' }] }] } } });
+  assert.equal(usage(0.99).available, true);
+  const out = usage(0);
+  assert.equal(out.available, false);
+  assert.equal(out.resetAt, Date.parse('2026-12-15T09:37:52Z'));
+  checkGeminiToken('{"token":{"refresh_token":"r"}}', 'f');
+  assert.throws(() => checkGeminiToken('{"api_key":"k"}', 'f'), /no Google OAuth refresh token/);
 });

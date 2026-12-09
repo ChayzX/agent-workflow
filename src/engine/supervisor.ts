@@ -137,7 +137,7 @@ export class Supervisor {
         return;
       }
       const files = credentialFiles(this.ctx);
-      const missing = (['claude', 'codex'] as const).filter((p) => this.ctx.adapters.has(p) && this.ctx.cfg.providers[p]?.enabled && !existsSync(files[p]));
+      const missing = (['claude', 'codex', 'gemini'] as const).filter((p) => this.ctx.adapters.has(p) && this.ctx.cfg.providers[p]?.enabled && !existsSync(files[p]));
       this.ctx.events.emit('security.sandbox_ok', `agents run in throwaway VMs via ${this.ctx.cfg.vm.command}; guest egress only through ${this.ctx.cfg.vm.egressProxy}${missing.length ? `; MISSING credential copies: ${missing.map((m) => files[m]).join(', ')}` : ''}`, { level: missing.length ? 'warn' : 'info' });
       return;
     }
@@ -573,6 +573,7 @@ export class Supervisor {
           if (e.kind === 'rate_limit') ctx.events.emit('provider.rate_limit_event', `${route.provider} rate-limit event`, { projectId: task.project_id, taskId: task.id, level: 'debug', data: e.data });
         },
         maxTurns: ctx.cfg.providers[route.provider]?.maxTurns,
+        disposableWorkdir: !!vm && !!task.read_only,
         osReadOnly: !tl && !vm && !!task.read_only && (() => { try { return agentSandboxMode(ctx.cfg) === 'bwrap'; } catch { return false; } })(),
         wrap: tl ? undefined : vm ? (cmd, args, extraDirs, env) => this.vmPool.wrap(vm.lease, task, cwd, vm.dir, cmd, args, extraDirs, env) : (cmd, args, extra) => {
           // The shared repository (including this worktree's admin dir) is read-only for agents and the

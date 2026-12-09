@@ -391,11 +391,11 @@ async function setup(flags: Flags): Promise<number> {
   ok(`database initialized at ${paths(cfg).db} (schema v${ctx.db.schemaVersion()})`);
   for (const [id, a] of ctx.adapters) {
     const d = await a.detect();
-    if (!d.installed) { warn(`${id}: CLI not found. Install: ${id === 'claude' ? 'npm install -g @anthropic-ai/claude-code' : 'npm install -g @openai/codex'}`); continue; }
+    if (!d.installed) { warn(`${id}: CLI not found. Install: ${id === 'claude' ? 'npm install -g @anthropic-ai/claude-code' : id === 'gemini' ? 'curl -fsSL https://antigravity.google/cli/install.sh | bash' : 'npm install -g @openai/codex'}`); continue; }
     const au = await a.checkAuth();
     if (au.ok && !au.apiKeyBilling) ok(`${id} ${d.version}: authenticated (${au.method})`);
     else if (au.apiKeyBilling) warn(`${id}: authenticated with an API key — API billing is refused unless providers.${id}.allowApiKeyBilling=true`);
-    else warn(`${id}: not authenticated. Run on this server: ${id === 'claude' ? '`claude login` (subscription) or `claude setup-token`' : '`codex login --device-auth` (ChatGPT plan)'}`);
+    else warn(`${id}: not authenticated. Run on this server: ${id === 'claude' ? '`claude login` (subscription) or `claude setup-token`' : id === 'gemini' ? '`agy` and sign in with Google (Google AI Pro plan)' : '`codex login --device-auth` (ChatGPT plan)'}`);
   }
   const tok = (() => { try { return resolveGitHubToken(cfg); } catch (e) { return `ERR ${(e as Error).message}`; } })();
   if (tok && !tok.startsWith('ERR')) ok('GitHub token found (env, secrets/github-token, or gh CLI)');
@@ -508,7 +508,7 @@ async function doctor(flags: Flags): Promise<number> {
   if ((cfg.security.agentBackend ?? 'local') === 'devvm') {
     const problem = checkDevVmExecutable(cfg.vm.command);
     (problem ? fail : ok)(problem ? `agent backend devvm: ${problem}; agents will not run` : `agent backend devvm: agents run in throwaway VMs; guest egress only through ${cfg.vm.egressProxy}`);
-    for (const [prov, file] of [['claude', join(paths(cfg).secrets, 'claude-oauth-token')], ['codex', join(paths(cfg).secrets, 'codex-auth.json')]] as const) {
+    for (const [prov, file] of [['claude', join(paths(cfg).secrets, 'claude-oauth-token')], ['codex', join(paths(cfg).secrets, 'codex-auth.json')], ['gemini', join(paths(cfg).secrets, 'gemini-oauth-token.json')]] as const) {
       if (!cfg.providers[prov]?.enabled) continue;
       if (!existsSync(file)) fail(`agent VMs: ${prov} credential copy missing: ${file} (see docs/operations.md "Agent VMs")`);
       else if (statSync(file).mode & 0o077) fail(`agent VMs: ${file} must be mode 600`);
