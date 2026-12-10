@@ -563,6 +563,12 @@ test('gemini adapter: stdin prompt, schema output, soft-deny, eligibility and qu
   const out = usage(0);
   assert.equal(out.available, false);
   assert.equal(out.resetAt, Date.parse('2026-12-15T09:37:52Z'));
+  const mixed = interpretGeminiUsage({ status: 'SUCCESS', command: { data: { groups: [
+    { buckets: [{ id: 'gemini-5h', window: '5h', remaining_fraction: 0.62 }] },
+    { buckets: [{ id: '3p-5h', window: '5h', remaining_fraction: 0 }] },
+  ] } } });
+  assert.equal(mixed.available, true);
+  assert.deepEqual(mixed.windows.map((w) => Math.round((w.utilization ?? 0) * 100)), [38]);
   checkGeminiToken('{"token":{"refresh_token":"r"}}', 'f');
   assert.equal(parseEnvelope('note {x}\n{"status":"SUCCESS"}')?.status, 'SUCCESS');
   assert.throws(() => checkGeminiToken('{"api_key":"k"}', 'f'), /no Google OAuth refresh token/);
