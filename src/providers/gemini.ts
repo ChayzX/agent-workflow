@@ -142,6 +142,9 @@ export function interpretGeminiUsage(env: GeminiEnvelope): CapacityProbe {
   const windows: RateLimitObservation[] = [];
   for (const g of env.command?.data?.groups ?? []) {
     for (const b of g.buckets ?? []) {
+      // The orchestrator runs Gemini models only. Other groups (e.g. "3p-weekly" for Claude/GPT through agy) reuse the
+      // same window names, so they would overwrite the Gemini figures and could mark Gemini exhausted when it is not.
+      if (b.id && !b.id.startsWith('gemini-')) continue;
       if (typeof b.remaining_fraction !== 'number') continue;
       const used = 1 - b.remaining_fraction;
       const t = b.reset_time ? Date.parse(b.reset_time) : NaN;
