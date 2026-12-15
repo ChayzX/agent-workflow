@@ -525,7 +525,8 @@ export class Supervisor {
     // A session can be resumed only where it ran: in the same VM (its session files live there).
     const sameVm = !vm || json<{ vmLease?: string }>(task.input, {}).vmLease === vm.lease.id;
     const local = localToken !== null;
-    const canResume = !local && sameVm && route.resume && adapter.capabilities().resume && !!task.session_id && task.session_provider === route.provider;
+    const canResume = !local && sameVm && route.resume && adapter.capabilities().resume && this.ctx.cfg.providers[route.provider]?.resume !== false
+      && !!task.session_id && task.session_provider === route.provider;
     const reconstructed = !canResume && (!!task.session_id || task.attempts > 1 || task.error_class === 'interrupted');
     if (!canResume && task.session_id && task.session_provider !== route.provider) {
       ctx.events.emit('task.failover', `${task.kind} ${task.id}: ${task.session_provider} → ${route.provider} (context reconstructed from checkpoints)`, { projectId: task.project_id, taskId: task.id, level: 'warn' });

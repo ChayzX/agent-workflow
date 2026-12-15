@@ -10,6 +10,8 @@ export interface ProviderConfig {
   enabled: boolean;
   command: string;
   maxConcurrent: number;
+  /** Resume the provider's saved session on retry. Off → a fresh run seeded from checkpoints (much cheaper for long sessions). */
+  resume?: boolean;
   timeoutSec: number;
   models: Record<Complexity, string | null> & { escalation?: string | null }; // null → provider default; escalation: last resort only
   effort: Record<Complexity, string | null>;     // claude --effort / codex model_reasoning_effort
