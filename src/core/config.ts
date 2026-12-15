@@ -123,6 +123,9 @@ export function defaultConfig(home = defaultHome()): Config {
       claude: { ...baseProvider('claude'), models: { low: 'haiku', medium: 'sonnet', high: 'opus' }, maxTurns: 120, nativeRetryWaitMs: 10 * 60_000 },
       codex: { ...baseProvider('codex') },
       gemini: { ...baseProvider('agy'), enabled: false },
+      // Claude models through the same Antigravity plan: billed to its separate third-party quota, so it adds capacity beyond
+      // the Claude and Gemini limits. The effort level is part of the model name, so --effort is not sent.
+      'agy-claude': { ...baseProvider('agy'), enabled: false, models: { low: 'claude-sonnet-5-5-low', medium: 'claude-sonnet-5-5-medium', high: 'claude-sonnet-5-5-high' }, effort: { low: null, medium: null, high: null } },
       simulated: { ...baseProvider('simulated'), enabled: false },
     },
     routing: { crossProviderReview: true, failoverAfterMinutes: 30, preferOrder: ['codex', 'claude'] },
