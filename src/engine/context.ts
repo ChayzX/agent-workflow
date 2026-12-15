@@ -64,7 +64,13 @@ export interface PromptInput {
   extra: Record<string, string>;     // kind-specific prepared material (diff, gate output…)
 }
 
-export interface BuiltPrompt { prompt: string; deliveredMessageIds: string[] }
+export interface BuiltPrompt { prompt: string; deliveredMessageIds: string[]; sections: { label: string; chars: number }[] }
+
+/** Prompt anatomy for tuning size: characters per builder section after trimming, largest first. Labels are the fixed part of the
+ *  builder's own titles (never text from the diff or messages), cut before any work-item key/title. */
+export function sectionSizes(s: Section[]): { label: string; chars: number }[] {
+  return s.map((x) => ({ label: x.title.split(/[:—]| of /)[0]!.trim().slice(0, 40), chars: x.body.length })).sort((a, b) => b.chars - a.chars).slice(0, 8);
+}
 
 export function buildPrompt(i: PromptInput): BuiltPrompt {
   const { task, project, store } = i;
@@ -107,7 +113,8 @@ export function buildPrompt(i: PromptInput): BuiltPrompt {
     if (operator) s.push(operator);
     for (const [k, v] of Object.entries(i.extra)) if (v) s.push({ title: k, priority: 2, body: v });
     s.push({ title: 'Output', priority: 0, body: 'When done, return the final JSON object matching the required schema.' });
-    return { prompt: renderSections(s, i.cfg.limits.maxPromptChars), deliveredMessageIds: delivered };
+    const prompt = renderSections(s, i.cfg.limits.maxPromptChars);
+    return { prompt, deliveredMessageIds: delivered, sections: sectionSizes(s) };
   }
 
   const s: Section[] = [];
@@ -193,7 +200,8 @@ export function buildPrompt(i: PromptInput): BuiltPrompt {
   if (decisions.length && !['plan'].includes(task.kind)) s.push({ title: 'Architecture decisions in force', priority: 3, body: list(decisions.map((d) => `${d.key} ${d.title}: ${d.outcome}`)) });
   s.push({ title: 'Collaboration', priority: 4, body: `Use the "messages" array to contact other roles (${Object.keys(ROLES).slice(0, 8).join(', ')}, …). Types: question, assist_request, proposal, challenge, finding, revision_request, transfer, blocker. Keep it empty when not needed.` });
   s.push({ title: 'Output', priority: 0, body: 'Return only the final JSON object for the required schema. Include every field (use empty strings/arrays when not applicable).' });
-  return { prompt: renderSections(s, i.cfg.limits.maxPromptChars), deliveredMessageIds: delivered };
+  const prompt = renderSections(s, i.cfg.limits.maxPromptChars);
+  return { prompt, deliveredMessageIds: delivered, sections: sectionSizes(s) };
 }
 
 function fmtMsg(m: MessageRow): string {
