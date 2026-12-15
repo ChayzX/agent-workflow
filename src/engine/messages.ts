@@ -85,16 +85,6 @@ export class MessageBus {
     return this.db.run("UPDATE messages SET state='processing' WHERE id=? AND state='pending'", id).changes === 1;
   }
 
-  /** Informational messages + answers waiting to be shown to an agent (by id or role). */
-  inbox(projectId: string, agentId: string, role: string, limit = 10): MessageRow[] {
-    return this.db.all<MessageRow>(
-      `SELECT * FROM messages WHERE project_id=? AND (recipient_agent_id=? OR (recipient_agent_id IS NULL AND recipient_role=?))
-         AND state IN ('pending','delivered') AND type IN ('answer','proposal','finding','decision','revision_request')
-       ORDER BY created_at DESC LIMIT ?`,
-      projectId, agentId, role, limit,
-    ).reverse();
-  }
-
   /** Pending inbox messages for an agent (by id or role), oldest first, no row cap: the caller bounds them by size. */
   pendingInbox(projectId: string, agentId: string, role: string): MessageRow[] {
     return this.db.all<MessageRow>(

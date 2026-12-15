@@ -627,7 +627,6 @@ export class Supervisor {
         result.usage.cachedTokens ?? null, result.usage.costUsd ?? null, `${route.provider}-reported`);
     }
     if (!result.ok) ctx.capacity.observe(route.provider, result.rateLimits);
-    this.workflow.bus.markDelivered(built.deliveredMessageIds);
 
     if (result.ok) {
       const schema = schemaFor(task.kind);
@@ -635,6 +634,8 @@ export class Supervisor {
       if (errs.length) {
         return this.handleFailure(task, route.provider, { cls: 'invalid_output', message: `output failed schema validation: ${errs.slice(0, 5).join('; ')}` }, wasRecovering);
       }
+      // Messages count as delivered only once the agent's result is accepted; a failed attempt keeps them pending for the next run.
+      this.workflow.bus.markDelivered(built.deliveredMessageIds);
       const out = result.structured as Record<string, any>;
       ctx.capacity.recordSuccess(route.provider, result.rateLimits);
       if ((task.kind === 'implement' || task.kind === 'remediate') && out.status === 'needs_input') {
