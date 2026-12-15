@@ -154,6 +154,7 @@ test('github: PR idempotent, CI gating on exact SHA, 409 on moved head, 405 huma
   assert.ok(!prot.merged && prot.needsHuman, 'protected branch → human review approval, never impersonated');
   assert.equal(mergeNeedsHuman('{"message":"Base branch was modified. Review and try the merge again.","status":"405"}'), false, 'a moved base is a retry, not a review requirement');
   assert.equal(mergeNeedsHuman('{"message":"At least 1 approving review is required by reviewers with write access."}'), true);
+  assert.equal(mergeNeedsHuman('{"message":"Base branch was modified. Branch protection requires an approving review."}'), true, 'a real protection error is never hidden by the moved-base text');
   fake.s.protectedMerge = false;
   const ok = await sync.merge(pr1.number, 'abc123');
   assert.equal(ok.merged, true);

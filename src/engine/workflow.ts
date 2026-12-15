@@ -535,6 +535,8 @@ export class Workflow {
       this.store.transition(w.id, ['merge_ready'], 'merged', { merged_commit: main }, 'no changes to integrate (verified no-op)');
       return;
     }
+    // GitHub moves the base when other PRs merge: refresh our copy first, or a moved base is never seen and a conflict is not detected.
+    if (p.repo_mode === 'github') await ws.syncDefaultFromRemote();
     // Bring the default branch into the task branch first so the merged result is what was verified.
     const before = await ws.head(dir);
     const patchBefore = await patchId(ws, dir, p.default_branch, before);

@@ -353,5 +353,8 @@ export class GitHubSync {
 
 /** A refused merge needs a human only when GitHub demands a review/approval or branch protection. "Base branch was modified. Review and try the merge again." is a retry (the base moved), not a review requirement. */
 export function mergeNeedsHuman(body: string): boolean {
-  return /review|approv|protect/i.test(body) && !/base branch was modified/i.test(body);
+  if (!/review|approv|protect/i.test(body)) return false;
+  let msg = body;
+  try { const m = (JSON.parse(body) as { message?: unknown }).message; if (typeof m === 'string') msg = m; } catch { /* not JSON: judge the whole text */ }
+  return !/^\s*base branch was modified\.?(\s+review and try the merge again\.?)?\s*$/i.test(msg); // only when that is the whole refusal, so a real review/protection error is never hidden by it
 }
