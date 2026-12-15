@@ -329,7 +329,7 @@ export class GitHubSync {
       const r = await this.client.request<{ merged: boolean; sha: string; message: string }>('PUT', `${this.r}/pulls/${prNumber}/merge`, { sha, merge_method: this.opts.mergeMethod });
       return r.merged ? { merged: true, sha: r.sha } : { merged: false, reason: r.message, needsHuman: false };
     } catch (e) {
-      if (e instanceof GitHubError && (e.status === 405 || e.status === 403)) return { merged: false, reason: e.body.slice(0, 500), needsHuman: /review|approv|protect/i.test(e.body) };
+      if (e instanceof GitHubError && (e.status === 405 || e.status === 403)) return { merged: false, reason: e.body.slice(0, 500), needsHuman: mergeNeedsHuman(e.body) };
       if (e instanceof GitHubError && e.status === 409) return { merged: false, reason: 'head commit changed (SHA mismatch)', needsHuman: false };
       throw e;
     }
@@ -349,4 +349,12 @@ export class GitHubSync {
     }
     return rel.html_url;
   }
+}
+
+/** A refused merge needs a human only when GitHub demands a review/approval or branch protection. "Base branch was modified. Review and try the merge again." is a retry (the base moved), not a review requirement. */
+export function mergeNeedsHuman(body: string): boolean {
+  if (!/review|approv|protect/i.test(body)) return false;
+  let msg = body;
+  try { const m = (JSON.parse(body) as { message?: unknown }).message; if (typeof m === 'string') msg = m; } catch { /* not JSON: judge the whole text */ }
+  return !/^\s*base branch was modified\.?(\s+review and try the merge again\.?)?\s*$/i.test(msg); // only when that is the whole refusal, so a real review/protection error is never hidden by it
 }

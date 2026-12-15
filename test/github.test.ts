@@ -8,7 +8,7 @@ import { Db } from '../src/core/db.js';
 import { ManualClock } from '../src/core/clock.js';
 import { EventLog } from '../src/core/events.js';
 import { GitHubClient } from '../src/github/client.js';
-import { GitHubSync } from '../src/github/sync.js';
+import { GitHubSync, mergeNeedsHuman } from '../src/github/sync.js';
 import { Store } from '../src/engine/store.js';
 
 interface Issue { id: number; node_id: string; number: number; title: string; body: string; state: string; state_reason: string | null; labels: Array<{ name: string }>; html_url: string; milestone?: number }
@@ -152,6 +152,9 @@ test('github: PR idempotent, CI gating on exact SHA, 409 on moved head, 405 huma
   fake.s.protectedMerge = true;
   const prot = await sync.merge(pr1.number, 'abc123');
   assert.ok(!prot.merged && prot.needsHuman, 'protected branch → human review approval, never impersonated');
+  assert.equal(mergeNeedsHuman('{"message":"Base branch was modified. Review and try the merge again.","status":"405"}'), false, 'a moved base is a retry, not a review requirement');
+  assert.equal(mergeNeedsHuman('{"message":"At least 1 approving review is required by reviewers with write access."}'), true);
+  assert.equal(mergeNeedsHuman('{"message":"Base branch was modified. Branch protection requires an approving review."}'), true, 'a real protection error is never hidden by the moved-base text');
   fake.s.protectedMerge = false;
   const ok = await sync.merge(pr1.number, 'abc123');
   assert.equal(ok.merged, true);

@@ -268,6 +268,15 @@ export class Workspace {
     return this.head();
   }
 
+  /** Refresh only the default branch from the remote. A full fetch would also move the task branches' remote-tracking refs, which a bare
+   *  --force-with-lease push compares against, so it must not run just before a task branch is pushed. */
+  async syncDefaultBranchOnly(): Promise<string> {
+    await this.sanitizeConfig(null);
+    await git(this.bare, ['fetch', 'origin', `+refs/heads/${this.defaultBranch}:refs/remotes/origin/${this.defaultBranch}`], { env: this.auth() });
+    await this.gitIn(this.integration, ['reset', '--hard', `origin/${this.defaultBranch}`]);
+    return this.head();
+  }
+
   /** Repair interrupted git operations across all worktrees (restart recovery). */
   async recover(): Promise<string[]> {
     const fixed: string[] = [];

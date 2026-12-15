@@ -530,6 +530,8 @@ export class Workflow {
 
     const dir = ws.wtPath(w.key);
     // Nothing to integrate (e.g. a defect verified as already resolved): record the current default branch as the result.
+    // GitHub moves the base when other PRs merge: refresh our copy first, or a moved base is never seen and a conflict is not detected.
+    if (p.repo_mode === 'github') await ws.syncDefaultBranchOnly(); // default branch only: keeps the task branch's push lease intact
     if ((await ws.gitIn(dir, ['merge-base', '--is-ancestor', w.head_commit, p.default_branch], { allowFail: true })).code === 0) {
       const main = await ws.head();
       this.store.transition(w.id, ['merge_ready'], 'merged', { merged_commit: main }, 'no changes to integrate (verified no-op)');
