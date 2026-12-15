@@ -69,7 +69,9 @@ export interface BuiltPrompt { prompt: string; deliveredMessageIds: string[]; se
 /** Prompt anatomy for tuning size: characters per builder section after trimming, largest first. Labels are the fixed part of the
  *  builder's own titles (never text from the diff or messages), cut before any work-item key/title. */
 export function sectionSizes(s: Section[]): { label: string; chars: number }[] {
-  return s.map((x) => ({ label: x.title.split(/[:—]| of /)[0]!.trim().slice(0, 40), chars: x.body.length })).sort((a, b) => b.chars - a.chars).slice(0, 8);
+  // Work-item keys (W-014) and anything after the first ':'/'—'/' of ' are dropped; at most 4 words remain.
+  const label = (t: string) => t.split(/[:—]| of /)[0]!.replace(/\b[A-Z]{1,4}-\d+\b/g, '').trim().split(/\s+/).slice(0, 4).join(' ').slice(0, 40);
+  return s.map((x) => ({ label: label(x.title), chars: x.body.trim().length })).sort((a, b) => b.chars - a.chars).slice(0, 8);
 }
 
 export function buildPrompt(i: PromptInput): BuiltPrompt {

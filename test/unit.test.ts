@@ -577,9 +577,10 @@ test('gemini adapter: stdin prompt, schema output, soft-deny, eligibility and qu
 test('prompt section sizes: labels come from builder titles only, never from work-item or diff text', () => {
   const out = sectionSizes([
     { title: 'Task: independent code review of W-014 — Deployment token hunter2hunter2', priority: 0, body: 'x'.repeat(300) },
+    { title: 'Related work item W-014', priority: 3, body: 'z'.repeat(50) },
     { title: 'Diff under review (base…head)', priority: 1, body: '## Deployment token: hunter2hunter2\n' + 'y'.repeat(900) },
   ]);
-  assert.deepEqual(out.map((x) => x.label), ['Diff under review (base…head)', 'Task']);
+  assert.deepEqual(out.map((x) => x.label), ['Diff under review (base…head)', 'Task', 'Related work item']);
   assert.ok(out.every((x) => !/hunter2/.test(x.label)));
   assert.equal(out[0]!.chars > 900, true);
 });
