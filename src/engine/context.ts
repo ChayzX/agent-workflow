@@ -66,11 +66,15 @@ export interface PromptInput {
 
 export interface BuiltPrompt { prompt: string; deliveredMessageIds: string[]; sections: { label: string; chars: number }[] }
 
-/** Prompt anatomy for tuning size: characters per builder section after trimming, largest first. Labels are the fixed part of the
- *  builder's own titles (never text from the diff or messages), cut before any work-item key/title. */
+/** Prompt anatomy for tuning size: characters per builder section after trimming, largest first. Labels come only from this fixed list
+ *  (matched as a title prefix), so no diff, message, work-item key/title or other free text can ever reach the event. */
+const SECTION_LABELS = ['Task', 'Role', 'Policies', 'Engineering style', 'Product summary', 'Acceptance criteria', 'Architecture decisions', 'Collaboration',
+  'Continuing work', 'Conversation so far', 'Decision record', 'Deterministic quality-gate', 'Diff since review', 'Diff under review', 'Failure history',
+  'Findings to verify', 'Goal', 'Guidance from investigation', 'Instructions', 'Linked requirements', 'Messages for you', 'Messages from the operator',
+  'New information', 'Open findings', 'Operator guidance', 'Output', 'Quality gates', 'Recently merged work', 'Related work item', 'Relevant paths',
+  'Repository top level', 'Requirements', 'Resuming your session', 'Tracked files', 'What must be fixed', 'Work item'];
 export function sectionSizes(s: Section[]): { label: string; chars: number }[] {
-  // Work-item keys (W-014) and anything after the first ':'/'—'/' of ' are dropped; at most 4 words remain.
-  const label = (t: string) => t.split(/[:—]| of /)[0]!.replace(/\b[A-Z]{1,4}-\d+\b/g, '').trim().split(/\s+/).slice(0, 4).join(' ').slice(0, 40);
+  const label = (t: string) => SECTION_LABELS.find((l) => t.startsWith(l)) ?? 'other';
   return s.map((x) => ({ label: label(x.title), chars: x.body.trim().length })).sort((a, b) => b.chars - a.chars).slice(0, 8);
 }
 

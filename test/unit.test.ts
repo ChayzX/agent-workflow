@@ -574,14 +574,14 @@ test('gemini adapter: stdin prompt, schema output, soft-deny, eligibility and qu
   assert.throws(() => checkGeminiToken('{"api_key":"k"}', 'f'), /no Google OAuth refresh token/);
 });
 
-test('prompt section sizes: labels come from builder titles only, never from work-item or diff text', () => {
+test('prompt section sizes: labels come from a fixed list only, never from work-item, diff or message text', () => {
   const out = sectionSizes([
     { title: 'Task: independent code review of W-014 — Deployment token hunter2hunter2', priority: 0, body: 'x'.repeat(300) },
-    { title: 'Related work item W-014', priority: 3, body: 'z'.repeat(50) },
+    { title: 'Related work item Deploy-Token', priority: 3, body: 'z'.repeat(50) },
+    { title: 'Deployment token hunter2hunter2', priority: 2, body: 'w'.repeat(70) },
     { title: 'Diff under review (base…head)', priority: 1, body: '## Deployment token: hunter2hunter2\n' + 'y'.repeat(900) },
   ]);
-  assert.deepEqual(out.map((x) => x.label), ['Diff under review (base…head)', 'Task', 'Related work item']);
-  assert.ok(out.every((x) => !/hunter2/.test(x.label)));
+  assert.deepEqual(out.map((x) => x.label), ['Diff under review', 'Task', 'other', 'Related work item']);
+  assert.ok(out.every((x) => !/hunter2|Deploy-Token/.test(x.label)));
   assert.equal(out[0]!.chars > 900, true);
 });
-
