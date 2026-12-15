@@ -639,7 +639,6 @@ export class Supervisor {
       if ((task.kind === 'implement' || task.kind === 'remediate') && out.status === 'needs_input') {
         const blocking = this.workflow.postOutbound(task, out.messages);
         if (blocking.length) {
-          this.workflow.bus.markDelivered(built.deliveredMessageIds); // the agent acted on these; it is yielding for answers
           ctx.queue.release(task.id, this.instanceId, { status: 'waiting_message', countAttempt: false, pin: canResume || result.sessionId ? route.provider : undefined, message: `waiting for ${blocking.length} answer(s)` });
           if (agent) this.workflow.team.setStatus(agent.id, 'waiting', task.id);
           ctx.events.emit('task.waiting_message', `${task.kind} yielded capacity awaiting ${blocking.length} answer(s)`, { projectId: task.project_id, taskId: task.id });
@@ -651,7 +650,8 @@ export class Supervisor {
         ctx.events.emit('task.fenced', `result for ${task.id} discarded: lease lost`, { projectId: task.project_id, taskId: task.id, level: 'warn' });
         return;
       }
-      // Messages are consumed only once the result is kept. A discarded result (lease lost) or a failed attempt leaves them pending.
+      // Messages are consumed only once the result is kept. A discarded result (lease lost), a failed attempt or a yield for
+      // answers (needs_input) leaves them pending, so the next run, which may be a fresh session, still sees them.
       this.workflow.bus.markDelivered(built.deliveredMessageIds);
       ctx.events.emit('task.succeeded', `${task.kind} succeeded on ${route.provider}`, { projectId: task.project_id, taskId: task.id });
       await this.processOutcomes();
