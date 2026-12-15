@@ -73,7 +73,7 @@ export function buildPrompt(i: PromptInput): BuiltPrompt {
   const wi = task.work_item_id ? store.workItem(task.work_item_id) : undefined;
   const plan = json<{ product_name?: string; summary?: string }>(project.plan, {});
   // Inbox is never trimmed (priority 0), so it is bounded here. Messages past the cap stay undelivered for the next run.
-  const inboxAll = task.agent_id ? i.bus.inbox(project.id, task.agent_id, task.role) : [];
+  const inboxAll = task.agent_id ? i.bus.pendingInbox(project.id, task.agent_id, task.role) : [];
   const inbox: typeof inboxAll = [];
   let inboxUsed = 0;
   for (const m of inboxAll) {

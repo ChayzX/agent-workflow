@@ -95,6 +95,16 @@ export class MessageBus {
     ).reverse();
   }
 
+  /** Pending inbox messages for an agent (by id or role), oldest first, no row cap: the caller bounds them by size. */
+  pendingInbox(projectId: string, agentId: string, role: string): MessageRow[] {
+    return this.db.all<MessageRow>(
+      `SELECT * FROM messages WHERE project_id=? AND (recipient_agent_id=? OR (recipient_agent_id IS NULL AND recipient_role=?))
+         AND state='pending' AND type IN ('answer','proposal','finding','decision','revision_request')
+       ORDER BY created_at`,
+      projectId, agentId, role,
+    );
+  }
+
   answersFor(questionIds: string[]): MessageRow[] {
     if (!questionIds.length) return [];
     return this.db.all<MessageRow>(`SELECT * FROM messages WHERE type='answer' AND reply_to IN (${questionIds.map(() => '?').join(',')}) ORDER BY created_at`, ...questionIds);
