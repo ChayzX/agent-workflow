@@ -525,7 +525,8 @@ export class Supervisor {
     // A session can be resumed only where it ran: in the same VM (its session files live there).
     const sameVm = !vm || json<{ vmLease?: string }>(task.input, {}).vmLease === vm.lease.id;
     const local = localToken !== null;
-    const canResume = !local && sameVm && route.resume && adapter.capabilities().resume && !!task.session_id && task.session_provider === route.provider;
+    const canResume = !local && sameVm && route.resume && adapter.capabilities().resume && this.ctx.cfg.providers[route.provider]?.resume !== false
+      && !!task.session_id && task.session_provider === route.provider;
     const reconstructed = !canResume && (!!task.session_id || task.attempts > 1 || task.error_class === 'interrupted');
     if (!canResume && task.session_id && task.session_provider !== route.provider) {
       ctx.events.emit('task.failover', `${task.kind} ${task.id}: ${task.session_provider} → ${route.provider} (context reconstructed from checkpoints)`, { projectId: task.project_id, taskId: task.id, level: 'warn' });
@@ -626,7 +627,6 @@ export class Supervisor {
         result.usage.cachedTokens ?? null, result.usage.costUsd ?? null, `${route.provider}-reported`);
     }
     if (!result.ok) ctx.capacity.observe(route.provider, result.rateLimits);
-    this.workflow.bus.markDelivered(built.deliveredMessageIds);
 
     if (result.ok) {
       const schema = schemaFor(task.kind);
@@ -639,7 +639,7 @@ export class Supervisor {
       if ((task.kind === 'implement' || task.kind === 'remediate') && out.status === 'needs_input') {
         const blocking = this.workflow.postOutbound(task, out.messages);
         if (blocking.length) {
-          ctx.queue.release(task.id, this.instanceId, { status: 'waiting_message', countAttempt: false, pin: canResume || result.sessionId ? route.provider : undefined, message: `waiting for ${blocking.length} answer(s)` });
+          ctx.queue.release(task.id, this.instanceId, { status: 'waiting_message', countAttempt: false, pin: (canResume || result.sessionId) && ctx.cfg.providers[route.provider]?.resume !== false ? route.provider : undefined, message: `waiting for ${blocking.length} answer(s)` });
           if (agent) this.workflow.team.setStatus(agent.id, 'waiting', task.id);
           ctx.events.emit('task.waiting_message', `${task.kind} yielded capacity awaiting ${blocking.length} answer(s)`, { projectId: task.project_id, taskId: task.id });
           return;
@@ -650,6 +650,9 @@ export class Supervisor {
         ctx.events.emit('task.fenced', `result for ${task.id} discarded: lease lost`, { projectId: task.project_id, taskId: task.id, level: 'warn' });
         return;
       }
+      // Messages are consumed only once the result is kept. A discarded result (lease lost), a failed attempt or a yield for
+      // answers (needs_input) leaves them pending, so the next run, which may be a fresh session, still sees them.
+      this.workflow.bus.markDelivered(built.deliveredMessageIds);
       ctx.events.emit('task.succeeded', `${task.kind} succeeded on ${route.provider}`, { projectId: task.project_id, taskId: task.id });
       await this.processOutcomes();
       return;
@@ -669,7 +672,7 @@ export class Supervisor {
         const st = ctx.capacity.get(provider);
         const until = f.limitKind === 'model' ? now : (st.reset_at ?? now + 15 * 60_000);
         // Preserve session, worktree and ownership; resume natively when capacity returns (or fail over).
-        release({ status: 'waiting_capacity', notBefore: until, cls: f.cls, message: f.message, countAttempt: false, pin: cur.session_id ? provider : null });
+        release({ status: 'waiting_capacity', notBefore: until, cls: f.cls, message: f.message, countAttempt: false, pin: cur.session_id && ctx.cfg.providers[provider]?.resume !== false ? provider : null });
         return;
       }
       case 'rate_limit':

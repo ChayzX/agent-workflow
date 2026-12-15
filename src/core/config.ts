@@ -10,6 +10,8 @@ export interface ProviderConfig {
   enabled: boolean;
   command: string;
   maxConcurrent: number;
+  /** Resume the provider's saved session on retry. Off → a fresh run seeded from checkpoints (much cheaper for long sessions). */
+  resume?: boolean;
   timeoutSec: number;
   models: Record<Complexity, string | null> & { escalation?: string | null }; // null → provider default; escalation: last resort only
   effort: Record<Complexity, string | null>;     // claude --effort / codex model_reasoning_effort
@@ -207,6 +209,7 @@ export function validateConfig(cfg: Config): void {
   pos(cfg.supervisor.leaseMs, 'supervisor.leaseMs');
   pos(cfg.supervisor.maxConcurrentAgents, 'supervisor.maxConcurrentAgents');
   if (cfg.supervisor.heartbeatMs * 2 > cfg.supervisor.leaseMs) errs.push('supervisor.heartbeatMs must be < leaseMs/2');
+  for (const [id, pc] of Object.entries(cfg.providers)) if (pc.resume !== undefined && typeof pc.resume !== 'boolean') errs.push(`providers.${id}.resume must be true or false`);
   if (cfg.limits.maxDebateRounds > 4) errs.push('limits.maxDebateRounds must be <= 4');
   for (const [id, pc] of Object.entries(cfg.providers)) {
     const e = pc?.models?.escalation;

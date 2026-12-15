@@ -49,6 +49,7 @@ export function renderSections(sections: Section[], maxChars: number): string {
 }
 
 const OPERATOR_NOTES_CHARS = 8000;
+const INBOX_CHARS = 8000;
 const list = (xs: string[]) => (xs.length ? xs.map((x) => `- ${x}`).join('\n') : '- (none)');
 
 export interface PromptInput {
@@ -71,9 +72,18 @@ export function buildPrompt(i: PromptInput): BuiltPrompt {
   const role = roleDef(task.role);
   const wi = task.work_item_id ? store.workItem(task.work_item_id) : undefined;
   const plan = json<{ product_name?: string; summary?: string }>(project.plan, {});
-  const inbox = task.agent_id ? i.bus.inbox(project.id, task.agent_id, task.role) : [];
+  // Inbox is never trimmed (priority 0), so it is bounded here. Messages past the cap stay undelivered for the next run.
+  const inboxAll = task.agent_id ? i.bus.pendingInbox(project.id, task.agent_id, task.role) : [];
+  const inbox: typeof inboxAll = [];
+  let inboxUsed = 0;
+  for (const m of inboxAll) {
+    const n = fmtMsg(m).length + 1;
+    if (inbox.length && inboxUsed + n > INBOX_CHARS) break; // always take at least one, so the queue keeps moving
+    inbox.push(m); inboxUsed += n;
+  }
+  const inboxOmitted = inboxAll.length - inbox.length;
   const delivered = inbox.map((m) => m.id);
-  const inboxText = inbox.map(fmtMsg).join('\n');
+  const inboxText = inbox.map(fmtMsg).join('\n') + (inboxOmitted ? `\n[${inboxOmitted} more message(s) will be shown on a later run]` : '');
   // Never trimmed (priority 0), so bounded here to OPERATOR_NOTES_CHARS: this item's messages fill first, then project-wide
   // ones, newest first within each; the rest are counted, not shown. Shown in time order.
   const notes = store.operatorNotes(project.id, task.work_item_id ?? null);
@@ -93,7 +103,7 @@ export function buildPrompt(i: PromptInput): BuiltPrompt {
     const s: Section[] = [
       { title: 'Resuming your session', priority: 0, body: `Continue the same task (${task.kind}${wi ? ` for ${wi.key}` : ''}). Reason for resume: ${input.resume_reason ?? 'previous run was interrupted'}.` },
     ];
-    if (inboxText) s.push({ title: 'New information since your last turn', priority: 1, body: inboxText });
+    if (inboxText) s.push({ title: 'New information since your last turn', priority: 0, body: inboxText });
     if (operator) s.push(operator);
     for (const [k, v] of Object.entries(i.extra)) if (v) s.push({ title: k, priority: 2, body: v });
     s.push({ title: 'Output', priority: 0, body: 'When done, return the final JSON object matching the required schema.' });
@@ -177,7 +187,7 @@ export function buildPrompt(i: PromptInput): BuiltPrompt {
     const cps = store.checkpoints(project.id, task.work_item_id).map((c) => `- [${c.kind}] ${c.summary}`).join('\n');
     s.push({ title: 'Continuing work started by another session', priority: 1, body: `A previous session could not be resumed. Its checkpoints are below; the working directory may already contain partial changes — inspect \`git status\` and \`git diff\` before continuing.\n${cps || '- (no checkpoints)'}` });
   }
-  if (inboxText) s.push({ title: 'Messages for you', priority: 2, body: inboxText });
+  if (inboxText) s.push({ title: 'Messages for you', priority: 0, body: inboxText });
   if (operator) s.push(operator);
   const decisions = store.decisions(project.id).filter((d) => d.status === 'decided').slice(-10);
   if (decisions.length && !['plan'].includes(task.kind)) s.push({ title: 'Architecture decisions in force', priority: 3, body: list(decisions.map((d) => `${d.key} ${d.title}: ${d.outcome}`)) });
