@@ -670,7 +670,7 @@ export class Supervisor {
         const st = ctx.capacity.get(provider);
         const until = f.limitKind === 'model' ? now : (st.reset_at ?? now + 15 * 60_000);
         // Preserve session, worktree and ownership; resume natively when capacity returns (or fail over).
-        release({ status: 'waiting_capacity', notBefore: until, cls: f.cls, message: f.message, countAttempt: false, pin: cur.session_id ? provider : null });
+        release({ status: 'waiting_capacity', notBefore: until, cls: f.cls, message: f.message, countAttempt: false, pin: cur.session_id && ctx.cfg.providers[provider]?.resume !== false ? provider : null });
         return;
       }
       case 'rate_limit':

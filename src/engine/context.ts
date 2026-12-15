@@ -177,7 +177,8 @@ export function buildPrompt(i: PromptInput): BuiltPrompt {
     const cps = store.checkpoints(project.id, task.work_item_id).map((c) => `- [${c.kind}] ${c.summary}`).join('\n');
     s.push({ title: 'Continuing work started by another session', priority: 1, body: `A previous session could not be resumed. Its checkpoints are below; the working directory may already contain partial changes — inspect \`git status\` and \`git diff\` before continuing.\n${cps || '- (no checkpoints)'}` });
   }
-  if (inboxText) s.push({ title: 'Messages for you', priority: 2, body: inboxText });
+  // Priority 0 on a reconstructed run: inbox is marked delivered after the prompt, so it must never be trimmed.
+  if (inboxText) s.push({ title: 'Messages for you', priority: i.reconstructed ? 0 : 2, body: inboxText });
   if (operator) s.push(operator);
   const decisions = store.decisions(project.id).filter((d) => d.status === 'decided').slice(-10);
   if (decisions.length && !['plan'].includes(task.kind)) s.push({ title: 'Architecture decisions in force', priority: 3, body: list(decisions.map((d) => `${d.key} ${d.title}: ${d.outcome}`)) });
