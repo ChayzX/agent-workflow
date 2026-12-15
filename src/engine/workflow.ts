@@ -536,7 +536,7 @@ export class Workflow {
       return;
     }
     // GitHub moves the base when other PRs merge: refresh our copy first, or a moved base is never seen and a conflict is not detected.
-    if (p.repo_mode === 'github') await ws.syncDefaultFromRemote();
+    if (p.repo_mode === 'github') await ws.syncDefaultBranchOnly(); // default branch only: keeps the task branch's push lease intact
     // Bring the default branch into the task branch first so the merged result is what was verified.
     const before = await ws.head(dir);
     const patchBefore = await patchId(ws, dir, p.default_branch, before);
