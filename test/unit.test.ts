@@ -569,6 +569,15 @@ test('gemini adapter: stdin prompt, schema output, soft-deny, eligibility and qu
   ] } } });
   assert.equal(mixed.available, true);
   assert.deepEqual(mixed.windows.map((w) => Math.round((w.utilization ?? 0) * 100)), [38]);
+  // The Claude-via-Antigravity provider reads the other group: Gemini's exhausted bucket must not park it, nor its figures leak in.
+  const both = { status: 'SUCCESS', command: { data: { groups: [
+    { buckets: [{ id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0 }] },
+    { buckets: [{ id: '3p-weekly', window: 'weekly', remaining_fraction: 0.9 }] },
+  ] } } };
+  assert.equal(interpretGeminiUsage(both).available, false);
+  const third = interpretGeminiUsage(both, '3p-');
+  assert.equal(third.available, true);
+  assert.deepEqual(third.windows.map((w) => Math.round((w.utilization ?? 0) * 100)), [10]);
   checkGeminiToken('{"token":{"refresh_token":"r"}}', 'f');
   assert.equal(parseEnvelope('note {x}\n{"status":"SUCCESS"}')?.status, 'SUCCESS');
   assert.throws(() => checkGeminiToken('{"api_key":"k"}', 'f'), /no Google OAuth refresh token/);

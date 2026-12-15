@@ -17,8 +17,9 @@ import type {
 const SOFT_DENY = /auto-denied|cannot prompt for/i;
 
 export class GeminiAdapter implements ProviderAdapter {
-  readonly id = 'gemini';
-  constructor(private cfg: ProviderConfig, private clock: Clock, private baseEnv: Record<string, string>, private quickWrap: (cmd: string, args: string[]) => { cmd: string; args: string[] } = (cmd, args) => ({ cmd, args })) {}
+  constructor(private cfg: ProviderConfig, private clock: Clock, private baseEnv: Record<string, string>, private quickWrap: (cmd: string, args: string[]) => { cmd: string; args: string[] } = (cmd, args) => ({ cmd, args }),
+    /** Provider id and quota bucket prefix: 'gemini'/'gemini-' for Gemini models, 'agy-claude'/'3p-' for Claude models billed to the plan's separate third-party quota. */
+    readonly id = 'gemini', private quotaPrefix = 'gemini-') {}
 
   private quick(args: string[]) { const w = this.quickWrap(this.cfg.command, args); return runQuick(w.cmd, w.args, this.baseEnv); }
 
@@ -55,7 +56,7 @@ export class GeminiAdapter implements ProviderAdapter {
   async probeCapacity(): Promise<CapacityProbe | null> {
     const u = await this.usage();
     if (!u.ok) return { available: false, windows: [], detail: classifyText(u.detail, this.clock.now()).cls === 'auth' ? 'auth_required' : `probe failed: ${u.detail}` };
-    return interpretGeminiUsage(u.env!);
+    return interpretGeminiUsage(u.env!, this.quotaPrefix);
   }
 
   buildArgs(req: ExecRequest, schemaPath: string | null): string[] {
@@ -138,13 +139,13 @@ export function parseEnvelope(stdout: string): GeminiEnvelope | null {
   return null;
 }
 
-export function interpretGeminiUsage(env: GeminiEnvelope): CapacityProbe {
+export function interpretGeminiUsage(env: GeminiEnvelope, prefix = 'gemini-'): CapacityProbe {
   const windows: RateLimitObservation[] = [];
   for (const g of env.command?.data?.groups ?? []) {
     for (const b of g.buckets ?? []) {
-      // The orchestrator runs Gemini models only. Other groups (e.g. "3p-weekly" for Claude/GPT through agy) reuse the
-      // same window names, so they would overwrite the Gemini figures and could mark Gemini exhausted when it is not.
-      if (b.id && !b.id.startsWith('gemini-')) continue;
+      // One agy plan has separate quota groups ("gemini-*" for Gemini models, "3p-*" for Claude/GPT) that reuse the same window
+      // names. Each provider reads only its own group, or one group's figures would overwrite the other's.
+      if (b.id && !b.id.startsWith(prefix)) continue;
       if (typeof b.remaining_fraction !== 'number') continue;
       const used = 1 - b.remaining_fraction;
       const t = b.reset_time ? Date.parse(b.reset_time) : NaN;

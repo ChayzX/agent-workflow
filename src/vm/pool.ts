@@ -150,8 +150,8 @@ export class VmPool {
     // Gemini has no read-only mode that can still run commands, so its read-only tasks run with every tool and could
     // change the guest outside their directory (other providers' config, git config, other reviews). They get a
     // review VM of their own that no other task uses and that is destroyed once idle.
-    const lease = provider === 'gemini' && task.read_only
-      ? await this.provision('review', task.project_id, null, 1, `${RETIRED}: dedicated to one Gemini read-only task`)
+    const lease = (provider === 'gemini' || provider === 'agy-claude') && task.read_only
+      ? await this.provision('review', task.project_id, null, 1, `${RETIRED}: dedicated to one Antigravity read-only task`)
       : await this.findOrObtain(task);
     this.claim(lease.id);
     return lease;
@@ -239,7 +239,7 @@ export class VmPool {
       const r = await this.call(['ssh', id, '--', 'umask 077; mkdir -p "$HOME/.codex" && cat > "$HOME/.codex/auth.json"'], { stdin: auth, timeoutMs: 120_000 });
       if (r.code !== 0) throw new Error(`codex credential copy failed (exit ${r.code})`);
     }
-    if (want('gemini')) {
+    if (want('gemini') || want('agy-claude')) { // both use the same Antigravity sign-in
       const token = readSecret(files.gemini, 'Gemini credential (antigravity-oauth-token from an interactive `agy` sign-in)');
       checkGeminiToken(token, files.gemini);
       // useG1Credits=false: never fall back to paid AI credits when the plan quota runs out.

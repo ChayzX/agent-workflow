@@ -21,7 +21,8 @@ export function buildAdapters(cfg: Config, clock: Clock): Map<string, ProviderAd
     };
     if (id === 'claude') m.set(id, new ClaudeAdapter(pc, clock, agentEnv(cfg, 'claude'), quickWrap));
     else if (id === 'codex') m.set(id, new CodexAdapter(pc, clock, agentEnv(cfg, 'codex'), quickWrap));
-    else if (id === 'gemini') m.set(id, new GeminiAdapter(pc, clock, agentEnv(cfg, 'gemini'), quickWrap));
+    else if (id === 'gemini') m.set(id, new GeminiAdapter(pc, clock, agentEnv(cfg, id), quickWrap));
+    else if (id === 'agy-claude') m.set(id, new GeminiAdapter(pc, clock, agentEnv(cfg, id), quickWrap, id, '3p-'));
   }
   return m;
 }

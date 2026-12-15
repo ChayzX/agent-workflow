@@ -137,8 +137,9 @@ export class Supervisor {
         return;
       }
       const files = credentialFiles(this.ctx);
-      const missing = (['claude', 'codex', 'gemini'] as const).filter((p) => this.ctx.adapters.has(p) && this.ctx.cfg.providers[p]?.enabled && !existsSync(files[p]));
-      this.ctx.events.emit('security.sandbox_ok', `agents run in throwaway VMs via ${this.ctx.cfg.vm.command}; guest egress only through ${this.ctx.cfg.vm.egressProxy}${missing.length ? `; MISSING credential copies: ${missing.map((m) => files[m]).join(', ')}` : ''}`, { level: missing.length ? 'warn' : 'info' });
+      const credFile = (p: string) => files[p === 'agy-claude' ? 'gemini' : (p as 'claude' | 'codex' | 'gemini')];
+      const missing = (['claude', 'codex', 'gemini', 'agy-claude'] as const).filter((p) => this.ctx.adapters.has(p) && this.ctx.cfg.providers[p]?.enabled && !existsSync(credFile(p)));
+      this.ctx.events.emit('security.sandbox_ok', `agents run in throwaway VMs via ${this.ctx.cfg.vm.command}; guest egress only through ${this.ctx.cfg.vm.egressProxy}${missing.length ? `; MISSING credential copies: ${missing.map(credFile).join(', ')}` : ''}`, { level: missing.length ? 'warn' : 'info' });
       return;
     }
     let mode: 'bwrap' | 'none';
