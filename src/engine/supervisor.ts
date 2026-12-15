@@ -533,6 +533,8 @@ export class Supervisor {
       ctx.events.emit('task.failover', `${task.kind} ${task.id}: ${task.session_provider} → ${route.provider} (context reconstructed from checkpoints)`, { projectId: task.project_id, taskId: task.id, level: 'warn' });
     }
     const built = buildPrompt({ cfg: ctx.cfg, store: this.workflow.store, bus: this.workflow.bus, project, task, agentName: agent?.name ?? task.role, resume: canResume, reconstructed, extra });
+    // Telemetry only: a failure here must never change whether the task starts.
+    try { ctx.events.emit('prompt.built', `${task.kind} ${built.prompt.length} chars on ${route.provider}`, { projectId: task.project_id, taskId: task.id, data: { kind: task.kind, provider: route.provider, chars: built.prompt.length, sections: built.sections } }); } catch { /* ignore */ }
     const sessionRow = newId('ses');
     ctx.db.run('INSERT INTO sessions(id, task_id, project_id, agent_id, provider, provider_session_id, model, mode, status, prompt_chars, started_at, transcript_path) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
       sessionRow, task.id, task.project_id, task.agent_id, route.provider, canResume ? task.session_id : null, route.model, canResume ? 'resume' : reconstructed ? 'reconstructed' : 'new', 'running', built.prompt.length, ctx.clock.now(),

@@ -64,7 +64,19 @@ export interface PromptInput {
   extra: Record<string, string>;     // kind-specific prepared material (diff, gate output…)
 }
 
-export interface BuiltPrompt { prompt: string; deliveredMessageIds: string[] }
+export interface BuiltPrompt { prompt: string; deliveredMessageIds: string[]; sections: { label: string; chars: number }[] }
+
+/** Prompt anatomy for tuning size: characters per builder section after trimming, largest first. Labels come only from this fixed list
+ *  (matched as a title prefix), so no diff, message, work-item key/title or other free text can ever reach the event. */
+const SECTION_LABELS = ['Task', 'Role', 'Policies', 'Engineering style', 'Product summary', 'Acceptance criteria', 'Architecture decisions', 'Collaboration',
+  'Continuing work', 'Conversation so far', 'Decision record', 'Deterministic quality-gate', 'Diff since review', 'Diff under review', 'Failure history',
+  'Findings to verify', 'Goal', 'Guidance from investigation', 'Instructions', 'Linked requirements', 'Messages for you', 'Messages from the operator',
+  'New information', 'Open findings', 'Operator guidance', 'Output', 'Quality gates', 'Recently merged work', 'Related work item', 'Relevant paths',
+  'Repository top level', 'Requirements', 'Resuming your session', 'Tracked files', 'What must be fixed', 'Work item'];
+export function sectionSizes(s: Section[]): { label: string; chars: number }[] {
+  const label = (t: string) => SECTION_LABELS.find((l) => t.startsWith(l)) ?? 'other';
+  return s.map((x) => ({ label: label(x.title), chars: x.body.trim().length })).sort((a, b) => b.chars - a.chars).slice(0, 8);
+}
 
 export function buildPrompt(i: PromptInput): BuiltPrompt {
   const { task, project, store } = i;
@@ -107,7 +119,8 @@ export function buildPrompt(i: PromptInput): BuiltPrompt {
     if (operator) s.push(operator);
     for (const [k, v] of Object.entries(i.extra)) if (v) s.push({ title: k, priority: 2, body: v });
     s.push({ title: 'Output', priority: 0, body: 'When done, return the final JSON object matching the required schema.' });
-    return { prompt: renderSections(s, i.cfg.limits.maxPromptChars), deliveredMessageIds: delivered };
+    const prompt = renderSections(s, i.cfg.limits.maxPromptChars);
+    return { prompt, deliveredMessageIds: delivered, sections: sectionSizes(s) };
   }
 
   const s: Section[] = [];
@@ -193,7 +206,8 @@ export function buildPrompt(i: PromptInput): BuiltPrompt {
   if (decisions.length && !['plan'].includes(task.kind)) s.push({ title: 'Architecture decisions in force', priority: 3, body: list(decisions.map((d) => `${d.key} ${d.title}: ${d.outcome}`)) });
   s.push({ title: 'Collaboration', priority: 4, body: `Use the "messages" array to contact other roles (${Object.keys(ROLES).slice(0, 8).join(', ')}, …). Types: question, assist_request, proposal, challenge, finding, revision_request, transfer, blocker. Keep it empty when not needed.` });
   s.push({ title: 'Output', priority: 0, body: 'Return only the final JSON object for the required schema. Include every field (use empty strings/arrays when not applicable).' });
-  return { prompt: renderSections(s, i.cfg.limits.maxPromptChars), deliveredMessageIds: delivered };
+  const prompt = renderSections(s, i.cfg.limits.maxPromptChars);
+  return { prompt, deliveredMessageIds: delivered, sections: sectionSizes(s) };
 }
 
 function fmtMsg(m: MessageRow): string {
