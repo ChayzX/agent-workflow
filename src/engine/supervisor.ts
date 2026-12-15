@@ -639,7 +639,7 @@ export class Supervisor {
       if ((task.kind === 'implement' || task.kind === 'remediate') && out.status === 'needs_input') {
         const blocking = this.workflow.postOutbound(task, out.messages);
         if (blocking.length) {
-          ctx.queue.release(task.id, this.instanceId, { status: 'waiting_message', countAttempt: false, pin: canResume || result.sessionId ? route.provider : undefined, message: `waiting for ${blocking.length} answer(s)` });
+          ctx.queue.release(task.id, this.instanceId, { status: 'waiting_message', countAttempt: false, pin: (canResume || result.sessionId) && ctx.cfg.providers[route.provider]?.resume !== false ? route.provider : undefined, message: `waiting for ${blocking.length} answer(s)` });
           if (agent) this.workflow.team.setStatus(agent.id, 'waiting', task.id);
           ctx.events.emit('task.waiting_message', `${task.kind} yielded capacity awaiting ${blocking.length} answer(s)`, { projectId: task.project_id, taskId: task.id });
           return;
