@@ -644,3 +644,15 @@ test('claude adapter: "sonnet+opus" runs Sonnet with an Opus advisor, never in t
   assert.ok(!plain.includes('--settings') && plain[plain.indexOf('--model') + 1] === 'opus');
 });
 
+test('claude adapter: agents start lean (project settings only, no skills) unless leanContext is false', () => {
+  const base = { ...defaultConfig('/tmp/x').providers.claude! } as any;
+  const req: any = { prompt: 'x', cwd: '/tmp', mode: 'write', timeoutMs: 1000, env: {} };
+  const lean = new ClaudeAdapter(base, new ManualClock(0), {}).buildArgs(req, 'sid');
+  assert.equal(lean[lean.indexOf('--setting-sources') + 1], 'project,local');
+  assert.ok(lean.includes('--disable-slash-commands'));
+  const full = new ClaudeAdapter({ ...base, leanContext: false }, new ManualClock(0), {}).buildArgs(req, 'sid');
+  assert.ok(!full.includes('--setting-sources') && !full.includes('--disable-slash-commands'));
+  const none = new ClaudeAdapter(base, new ManualClock(0), {}).buildArgs({ ...req, mode: 'none' }, 'sid');
+  assert.equal(none.filter((a) => a === '--disable-slash-commands').length, 1);
+});
+

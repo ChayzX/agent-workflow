@@ -83,6 +83,9 @@ export class ClaudeAdapter implements ProviderAdapter {
     } else {
       args.push('--permission-mode', 'acceptEdits', '--allowedTools', ...WRITE_TOOLS);
     }
+    // Every turn re-reads the whole context, so a lean start pays off on every turn: measured ~35-40k tokens of baseline with the
+    // operator's user-level plugins, hooks, skills and memory vs ~13k without. Repo (project) settings and CLAUDE.md still load.
+    if (this.cfg.leanContext !== false) args.push('--setting-sources', 'project,local', ...(req.mode === 'none' ? [] : ['--disable-slash-commands']));
     args.push('--disallowedTools', ...ALWAYS_DENY);
     args.push('--permission-prompts', 'none');
     // Never in mode 'none': extra flags (--tools, --mcp-config, --settings, ...) could bring tools back.
