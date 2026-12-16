@@ -70,11 +70,20 @@ export class CapacityManager {
       const ml = json<Record<string, number>>(s.model_limits, {});
       if (ml[model] && ml[model]! > this.clock.now()) return 'no';
     }
-    switch (s.status) {
-      case 'available': return 'yes';
-      case 'recovering': return 'canary';
-      default: return 'no';
-    }
+    if (s.status !== 'available' && s.status !== 'recovering') return 'no';
+    if (this.overCeiling(pc, s.windows)) return 'no';
+    return s.status === 'available' ? 'yes' : 'canary';
+  }
+
+  /** True when a window named in the provider's maxUtilization is at/above its ceiling and has not yet reset. */
+  private overCeiling(pc: { maxUtilization?: Record<string, number> }, windowsJson: string): boolean {
+    if (!pc.maxUtilization) return false;
+    const windows = json<Record<string, { utilization?: number | null; resetsAt?: number | null }>>(windowsJson, {});
+    const now = this.clock.now();
+    return Object.entries(pc.maxUtilization).some(([name, ceiling]) => {
+      const w = windows[name];
+      return !!w && typeof w.utilization === 'number' && w.utilization >= ceiling && !(w.resetsAt && w.resetsAt <= now);
+    });
   }
 
   modelLimited(provider: ProviderId, model: string): boolean {
