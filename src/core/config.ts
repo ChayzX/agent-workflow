@@ -13,6 +13,8 @@ export interface ProviderConfig {
   /** Stop dispatching to this provider while any named window is at or above its fraction (e.g. {"five_hour":0.7,"seven_day":0.8}), leaving the rest
    *  of the plan for interactive use. Windows that have already reset are ignored. Unset: no ceiling. */
   maxUtilization?: Record<string, number>;
+  /** Claude: start agents without user-level settings, plugins, hooks and skills (default on; false restores them). */
+  leanContext?: boolean;
   /** Resume the provider's saved session on retry. Off → a fresh run seeded from checkpoints (much cheaper for long sessions). */
   resume?: boolean;
   timeoutSec: number;
