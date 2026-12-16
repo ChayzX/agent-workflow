@@ -610,8 +610,17 @@ test('capacity: a maxUtilization ceiling stops dispatch until the window resets,
   assert.equal(cap.dispatchability('claude'), 'no', 'at the ceiling: leave the rest for interactive use');
   cap.observe('claude', [{ window: 'seven_day', status: 'allowed', utilization: 0.99, resetsAt: resetsAt + 86400_000 }]);
   assert.equal(cap.dispatchability('claude'), 'no', 'only named windows count, but five_hour still does');
+  assert.equal(cap.expectedWaitMs('claude'), resetsAt - clock.now(), 'a ceiling counts as a wait until the window resets, so pinned tasks can fail over');
+  assert.equal(cap.nextChangeAt(), resetsAt, 'the scheduler knows when the ceiling lifts');
   clock.advance(3 * 3600_000 + 1);
   assert.equal(cap.dispatchability('claude'), 'yes', 'the window has reset: its old reading is ignored');
+  assert.equal(cap.expectedWaitMs('claude'), 0);
+  cap.observe('claude', [{ window: 'five_hour', status: 'allowed', utilization: 0.95, resetsAt: null }]);
+  assert.equal(cap.dispatchability('claude'), 'yes', 'a reading with no reset time can never expire, so it is ignored');
+  db.run('UPDATE provider_state SET model_limits=? WHERE provider=?', JSON.stringify({ sonnet: clock.now() + 1000 }), 'claude');
+  assert.equal(cap.modelLimited('claude', 'sonnet+opus'), true, 'a limited executor limits the pair');
+  assert.equal(cap.modelLimited('claude', 'opus'), false);
+  assert.equal(cap.dispatchability('claude', 'sonnet+opus'), 'no');
   db.close();
 });
 

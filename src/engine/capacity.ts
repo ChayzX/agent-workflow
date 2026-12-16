@@ -66,35 +66,39 @@ export class CapacityManager {
     const pc = this.cfg.providers[provider];
     if (!pc?.enabled) return 'no';
     const s = this.get(provider);
-    if (model) {
-      const ml = json<Record<string, number>>(s.model_limits, {});
-      if (ml[model] && ml[model]! > this.clock.now()) return 'no';
-    }
+    if (model && this.modelLimited(provider, model)) return 'no';
     if (s.status !== 'available' && s.status !== 'recovering') return 'no';
-    if (this.overCeiling(pc, s.windows)) return 'no';
+    if (this.ceilingBlock(pc, s.windows).over) return 'no';
     return s.status === 'available' ? 'yes' : 'canary';
   }
 
-  /** True when a window named in the provider's maxUtilization is at/above its ceiling and has not yet reset. */
-  private overCeiling(pc: { maxUtilization?: Record<string, number> }, windowsJson: string): boolean {
-    if (!pc.maxUtilization) return false;
+  /** A window named in the provider's maxUtilization that is at/above its ceiling and has not yet reset: `until` is when the last blocking
+   *  window resets. Readings with no reset time are ignored (they could never expire, and nothing refreshes them while dispatch is blocked). */
+  private ceilingBlock(pc: { maxUtilization?: Record<string, number> }, windowsJson: string): { over: boolean; until: number | null } {
+    if (!pc.maxUtilization) return { over: false, until: null };
     const windows = json<Record<string, { utilization?: number | null; resetsAt?: number | null }>>(windowsJson, {});
     const now = this.clock.now();
-    return Object.entries(pc.maxUtilization).some(([name, ceiling]) => {
+    const blocking = Object.entries(pc.maxUtilization).flatMap(([name, ceiling]) => {
       const w = windows[name];
-      return !!w && typeof w.utilization === 'number' && w.utilization >= ceiling && !(w.resetsAt && w.resetsAt <= now);
+      return w && typeof w.utilization === 'number' && w.utilization >= ceiling && w.resetsAt && w.resetsAt > now ? [w.resetsAt] : [];
     });
+    return { over: blocking.length > 0, until: blocking.length ? Math.max(...blocking) : null };
   }
 
+  /** A model string may name an executor and an advisor ("sonnet+opus"): limited when either part is. */
   modelLimited(provider: ProviderId, model: string): boolean {
     const ml = json<Record<string, number>>(this.get(provider).model_limits, {});
-    return !!ml[model] && ml[model]! > this.clock.now();
+    const now = this.clock.now();
+    return model.split('+').some((m) => !!ml[m] && ml[m]! > now);
   }
 
   /** Expected time until this provider can run work again (ms), or null if unknown/never. */
   expectedWaitMs(provider: ProviderId): number | null {
     const s = this.get(provider);
-    if (s.status === 'available' || s.status === 'recovering') return 0;
+    if (s.status === 'available' || s.status === 'recovering') {
+      const c = this.ceilingBlock(this.cfg.providers[provider] ?? {}, s.windows);
+      return c.over ? Math.max(0, (c.until ?? this.clock.now()) - this.clock.now()) : 0;
+    }
     if ((s.status === 'exhausted' || s.status === 'throttled') && s.reset_at) return Math.max(0, s.reset_at - this.clock.now());
     return null;
   }
@@ -265,7 +269,12 @@ export class CapacityManager {
 
   /** Earliest time at which some unavailable provider may become available (for sleeping). */
   nextChangeAt(): number | null {
-    const times = this.all().filter((s) => s.status !== 'available' && s.status !== 'disabled').map((s) => s.reset_at ?? s.next_probe_at ?? null).filter((t): t is number => !!t);
+    const times = this.all().flatMap((s) => {
+      if (s.status === 'disabled') return [];
+      if (s.status !== 'available') return [s.reset_at ?? s.next_probe_at ?? null];
+      const c = this.ceilingBlock(this.cfg.providers[s.provider] ?? {}, s.windows); // available but held back by a usage ceiling
+      return [c.over ? c.until : null];
+    }).filter((t): t is number => !!t);
     return times.length ? Math.min(...times) : null;
   }
 
