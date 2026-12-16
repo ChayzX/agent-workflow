@@ -92,8 +92,8 @@ export class Router {
       const wait = this.capacity.expectedWaitMs(p);
       const others = enabled.filter((o) => o !== p && this.capacity.dispatchability(o) !== 'no');
       const failoverMs = this.cfg.routing.failoverAfterMinutes * 60_000;
-      if (wait !== null && wait <= failoverMs) return { wait: `waiting ${Math.round(wait / 60000)}m for ${p} (session continuity)`, until: this.capacity.get(p).reset_at };
-      if (!others.length) return { wait: `pinned provider ${p} unavailable; no alternative`, until: this.capacity.get(p).reset_at };
+      if (wait !== null && wait <= failoverMs) return { wait: `waiting ${Math.round(wait / 60000)}m for ${p} (session continuity)`, until: this.capacity.resumeAt(p) };
+      if (!others.length) return { wait: `pinned provider ${p} unavailable; no alternative`, until: this.capacity.resumeAt(p) };
       // fall through: failover with context reconstruction from checkpoints (resume=false)
     }
 

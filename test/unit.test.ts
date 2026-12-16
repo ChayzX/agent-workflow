@@ -612,6 +612,7 @@ test('capacity: a maxUtilization ceiling stops dispatch until the window resets,
   assert.equal(cap.dispatchability('claude'), 'no', 'only named windows count, but five_hour still does');
   assert.equal(cap.expectedWaitMs('claude'), resetsAt - clock.now(), 'a ceiling counts as a wait until the window resets, so pinned tasks can fail over');
   assert.equal(cap.nextChangeAt(), resetsAt, 'the scheduler knows when the ceiling lifts');
+  assert.equal(cap.resumeAt('claude'), resetsAt, 'a pinned task parks until the ceiling lifts instead of being re-routed every tick');
   clock.advance(3 * 3600_000 + 1);
   assert.equal(cap.dispatchability('claude'), 'yes', 'the window has reset: its old reading is ignored');
   assert.equal(cap.expectedWaitMs('claude'), 0);

@@ -85,6 +85,12 @@ export class CapacityManager {
     return { over: blocking.length > 0, until: blocking.length ? Math.max(...blocking) : null };
   }
 
+  /** When a parked task should be retried for this provider: its provider-reported reset, or the end of the usage-ceiling window holding it back. */
+  resumeAt(provider: ProviderId): number | null {
+    const s = this.get(provider);
+    return s.reset_at ?? this.ceilingBlock(this.cfg.providers[provider] ?? {}, s.windows).until;
+  }
+
   /** A model string may name an executor and an advisor ("sonnet+opus"): limited when either part is. */
   modelLimited(provider: ProviderId, model: string): boolean {
     const ml = json<Record<string, number>>(this.get(provider).model_limits, {});
