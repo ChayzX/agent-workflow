@@ -618,6 +618,14 @@ test('capacity: a maxUtilization ceiling stops dispatch until the window resets,
   assert.equal(cap.expectedWaitMs('claude'), 0);
   cap.observe('claude', [{ window: 'five_hour', status: 'allowed', utilization: 0.95, resetsAt: null }]);
   assert.equal(cap.dispatchability('claude'), 'yes', 'a reading with no reset time can never expire, so it is ignored');
+  // a stale reset_at left over from an earlier limit must not become the wake time while a ceiling holds the provider
+  const t0 = clock.now();
+  cap.observe('claude', [{ window: 'five_hour', status: 'allowed', utilization: 0.9, resetsAt: t0 + 3600_000 }]);
+  db.run("UPDATE provider_state SET status='recovering', reset_at=? WHERE provider=?", t0 - 1000, 'claude');
+  assert.equal(cap.resumeAt('claude'), t0 + 3600_000);
+  assert.equal(cap.nextChangeAt(), t0 + 3600_000);
+  assert.equal(cap.expectedWaitMs('claude'), 3600_000);
+  db.run("UPDATE provider_state SET status='available', reset_at=NULL, windows='{}' WHERE provider=?", 'claude');
   db.run('UPDATE provider_state SET model_limits=? WHERE provider=?', JSON.stringify({ sonnet: clock.now() + 1000 }), 'claude');
   assert.equal(cap.modelLimited('claude', 'sonnet+opus'), true, 'a limited executor limits the pair');
   assert.equal(cap.modelLimited('claude', 'opus'), false);

@@ -88,7 +88,11 @@ export class CapacityManager {
   /** When a parked task should be retried for this provider: its provider-reported reset, or the end of the usage-ceiling window holding it back. */
   resumeAt(provider: ProviderId): number | null {
     const s = this.get(provider);
-    return s.reset_at ?? this.ceilingBlock(this.cfg.providers[provider] ?? {}, s.windows).until;
+    const cu = this.ceilingBlock(this.cfg.providers[provider] ?? {}, s.windows).until;
+    if (cu === null) return s.reset_at; // no ceiling: exactly the provider-reported reset
+    // A past reset_at can linger on a recovering provider; only a future one on a limited provider still holds it.
+    const limited = (s.status === 'exhausted' || s.status === 'throttled') && s.reset_at && s.reset_at > this.clock.now() ? s.reset_at : 0;
+    return Math.max(cu, limited);
   }
 
   /** A model string may name an executor and an advisor ("sonnet+opus"): limited when either part is. */
@@ -101,11 +105,9 @@ export class CapacityManager {
   /** Expected time until this provider can run work again (ms), or null if unknown/never. */
   expectedWaitMs(provider: ProviderId): number | null {
     const s = this.get(provider);
-    if (s.status === 'available' || s.status === 'recovering') {
-      const c = this.ceilingBlock(this.cfg.providers[provider] ?? {}, s.windows);
-      return c.over ? Math.max(0, (c.until ?? this.clock.now()) - this.clock.now()) : 0;
-    }
-    if ((s.status === 'exhausted' || s.status === 'throttled') && s.reset_at) return Math.max(0, s.reset_at - this.clock.now());
+    const cu = this.ceilingBlock(this.cfg.providers[provider] ?? {}, s.windows).until ?? 0;
+    if (s.status === 'available' || s.status === 'recovering') return Math.max(0, cu - this.clock.now());
+    if ((s.status === 'exhausted' || s.status === 'throttled') && s.reset_at) return Math.max(0, Math.max(s.reset_at, cu) - this.clock.now());
     return null;
   }
 
@@ -277,9 +279,9 @@ export class CapacityManager {
   nextChangeAt(): number | null {
     const times = this.all().flatMap((s) => {
       if (s.status === 'disabled') return [];
-      if (s.status !== 'available') return [s.reset_at ?? s.next_probe_at ?? null];
-      const c = this.ceilingBlock(this.cfg.providers[s.provider] ?? {}, s.windows); // available but held back by a usage ceiling
-      return [c.over ? c.until : null];
+      const cu = this.ceilingBlock(this.cfg.providers[s.provider] ?? {}, s.windows).until; // held back by a usage ceiling
+      if (s.status === 'available') return [cu];
+      return [cu === null ? (s.reset_at ?? s.next_probe_at ?? null) : Math.max(cu, s.reset_at && s.reset_at > this.clock.now() ? s.reset_at : 0)];
     }).filter((t): t is number => !!t);
     return times.length ? Math.min(...times) : null;
   }
