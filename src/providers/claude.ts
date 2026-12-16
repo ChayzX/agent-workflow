@@ -67,7 +67,11 @@ export class ClaudeAdapter implements ProviderAdapter {
     const args = ['-p', '--output-format', 'stream-json', '--verbose'];
     if (req.resumeSessionId) args.push('--resume', req.resumeSessionId);
     else args.push('--session-id', sessionId);
-    if (req.model) args.push('--model', req.model);
+    // "sonnet+opus": Sonnet does the work and consults Opus as an advisor at hard points (Claude Code's advisorModel setting).
+    // Each consult sends the whole conversation to the advisor model uncached, so use it only where Opus would otherwise run every turn.
+    const [execModel, advisorModel] = (req.model ?? '').split('+');
+    if (execModel) args.push('--model', execModel);
+    if (advisorModel && req.mode !== 'none') args.push('--settings', JSON.stringify({ advisorModel }));
     if (req.effort) args.push('--effort', req.effort);
     if (req.maxTurns ?? this.cfg.maxTurns) args.push('--max-turns', String(req.maxTurns ?? this.cfg.maxTurns));
     if (req.outputSchema) args.push('--json-schema', JSON.stringify(req.outputSchema));

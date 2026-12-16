@@ -10,6 +10,9 @@ export interface ProviderConfig {
   enabled: boolean;
   command: string;
   maxConcurrent: number;
+  /** Stop dispatching to this provider while any named window is at or above its fraction (e.g. {"five_hour":0.7,"seven_day":0.8}), leaving the rest
+   *  of the plan for interactive use. Windows that have already reset are ignored. Unset: no ceiling. */
+  maxUtilization?: Record<string, number>;
   /** Resume the provider's saved session on retry. Off → a fresh run seeded from checkpoints (much cheaper for long sessions). */
   resume?: boolean;
   timeoutSec: number;
@@ -212,6 +215,7 @@ export function validateConfig(cfg: Config): void {
   pos(cfg.supervisor.leaseMs, 'supervisor.leaseMs');
   pos(cfg.supervisor.maxConcurrentAgents, 'supervisor.maxConcurrentAgents');
   if (cfg.supervisor.heartbeatMs * 2 > cfg.supervisor.leaseMs) errs.push('supervisor.heartbeatMs must be < leaseMs/2');
+  for (const [id, pc] of Object.entries(cfg.providers)) for (const [w, v] of Object.entries(pc.maxUtilization ?? {})) if (!(typeof v === 'number' && v > 0 && v <= 1)) errs.push(`providers.${id}.maxUtilization.${w} must be a fraction in (0, 1]`);
   for (const [id, pc] of Object.entries(cfg.providers)) if (pc.resume !== undefined && typeof pc.resume !== 'boolean') errs.push(`providers.${id}.resume must be true or false`);
   if (cfg.limits.maxDebateRounds > 4) errs.push('limits.maxDebateRounds must be <= 4');
   for (const [id, pc] of Object.entries(cfg.providers)) {

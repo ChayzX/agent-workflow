@@ -594,3 +594,53 @@ test('prompt section sizes: labels come from a fixed list only, never from work-
   assert.ok(out.every((x) => !/hunter2|Deploy-Token/.test(x.label)));
   assert.equal(out[0]!.chars > 900, true);
 });
+
+test('capacity: a maxUtilization ceiling stops dispatch until the window resets, and a stale reading never blocks', async () => {
+  const { CapacityManager } = await import('../src/engine/capacity.js');
+  const db = new Db(':memory:');
+  const clock = new ManualClock(Date.UTC(2026, 11, 16, 12, 0, 0));
+  const cfg = defaultConfig('/tmp/x');
+  cfg.providers.claude!.maxUtilization = { five_hour: 0.7 };
+  const cap = new CapacityManager(db, clock, cfg, new EventLog(db, clock));
+  assert.equal(cap.dispatchability('claude'), 'yes');
+  const resetsAt = clock.now() + 3 * 3600_000;
+  cap.observe('claude', [{ window: 'five_hour', status: 'allowed', utilization: 0.69, resetsAt }]);
+  assert.equal(cap.dispatchability('claude'), 'yes');
+  cap.observe('claude', [{ window: 'five_hour', status: 'allowed', utilization: 0.72, resetsAt }]);
+  assert.equal(cap.dispatchability('claude'), 'no', 'at the ceiling: leave the rest for interactive use');
+  cap.observe('claude', [{ window: 'seven_day', status: 'allowed', utilization: 0.99, resetsAt: resetsAt + 86400_000 }]);
+  assert.equal(cap.dispatchability('claude'), 'no', 'only named windows count, but five_hour still does');
+  assert.equal(cap.expectedWaitMs('claude'), resetsAt - clock.now(), 'a ceiling counts as a wait until the window resets, so pinned tasks can fail over');
+  assert.equal(cap.nextChangeAt(), resetsAt, 'the scheduler knows when the ceiling lifts');
+  assert.equal(cap.resumeAt('claude'), resetsAt, 'a pinned task parks until the ceiling lifts instead of being re-routed every tick');
+  clock.advance(3 * 3600_000 + 1);
+  assert.equal(cap.dispatchability('claude'), 'yes', 'the window has reset: its old reading is ignored');
+  assert.equal(cap.expectedWaitMs('claude'), 0);
+  cap.observe('claude', [{ window: 'five_hour', status: 'allowed', utilization: 0.95, resetsAt: null }]);
+  assert.equal(cap.dispatchability('claude'), 'yes', 'a reading with no reset time can never expire, so it is ignored');
+  // a stale reset_at left over from an earlier limit must not become the wake time while a ceiling holds the provider
+  const t0 = clock.now();
+  cap.observe('claude', [{ window: 'five_hour', status: 'allowed', utilization: 0.9, resetsAt: t0 + 3600_000 }]);
+  db.run("UPDATE provider_state SET status='recovering', reset_at=? WHERE provider=?", t0 - 1000, 'claude');
+  assert.equal(cap.resumeAt('claude'), t0 + 3600_000);
+  assert.equal(cap.nextChangeAt(), t0 + 3600_000);
+  assert.equal(cap.expectedWaitMs('claude'), 3600_000);
+  db.run("UPDATE provider_state SET status='available', reset_at=NULL, windows='{}' WHERE provider=?", 'claude');
+  db.run('UPDATE provider_state SET model_limits=? WHERE provider=?', JSON.stringify({ sonnet: clock.now() + 1000 }), 'claude');
+  assert.equal(cap.modelLimited('claude', 'sonnet+opus'), true, 'a limited executor limits the pair');
+  assert.equal(cap.modelLimited('claude', 'opus'), false);
+  assert.equal(cap.dispatchability('claude', 'sonnet+opus'), 'no');
+  db.close();
+});
+
+test('claude adapter: "sonnet+opus" runs Sonnet with an Opus advisor, never in tool-less mode', () => {
+  const a = new ClaudeAdapter({ ...defaultConfig('/tmp/x').providers.claude! } as any, new ManualClock(0), {});
+  const args = a.buildArgs({ prompt: 'x', cwd: '/tmp', mode: 'write', model: 'sonnet+opus', timeoutMs: 1000, env: {} } as any, 'sid');
+  assert.equal(args[args.indexOf('--model') + 1], 'sonnet');
+  assert.equal(args[args.indexOf('--settings') + 1], '{"advisorModel":"opus"}');
+  const none = a.buildArgs({ prompt: 'x', cwd: '/tmp', mode: 'none', model: 'sonnet+opus', timeoutMs: 1000, env: {} } as any, 'sid');
+  assert.ok(!none.includes('--settings'));
+  const plain = a.buildArgs({ prompt: 'x', cwd: '/tmp', mode: 'write', model: 'opus', timeoutMs: 1000, env: {} } as any, 'sid');
+  assert.ok(!plain.includes('--settings') && plain[plain.indexOf('--model') + 1] === 'opus');
+});
+
